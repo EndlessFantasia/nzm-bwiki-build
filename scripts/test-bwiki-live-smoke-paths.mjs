@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {smokeArgs,smokeRoutes,smokePageUrl,targetDocument} from './bwiki-live-smoke-paths.mjs';
+const routes=[{path:'/',title:'\u9996\u9875'},{path:'/weapons',title:'Weapons'},{path:'/weapons/'+encodeURIComponent('\u7cbe\u7edd\u517d\u795e'),title:'Weapons/\u7cbe\u7edd\u517d\u795e'},{path:'/perks',title:'Perks'}];
+const makePlan=sandbox=>({sandbox,version:'test',native:{manifest:{routes,version:'test'}},operations:routes.map(r=>({title:(sandbox?'NZM-Sandbox/':'')+r.title,phase:!sandbox&&r.path==='/'?'activate-homepage':'stage-routes'}))});
+assert.deepEqual(smokeArgs(['plan.json','--production'],{}),{production:true,planFile:'plan.json'});
+assert.deepEqual(smokeArgs([],{}),{production:false,planFile:'.cache/native-sandbox/release-plan.json'});
+assert.throws(()=>smokeArgs(['--production'],{}),/explicit/);
+assert.throws(()=>smokeArgs(['--invalid'],{}),/Usage/);
+const production=smokeRoutes(makePlan(false),true),sandbox=smokeRoutes(makePlan(true),false);
+assert.equal(smokePageUrl(production.weapons,true),'https://wiki.biligame.com/nzwl/Weapons');
+assert.equal(smokePageUrl(sandbox.detail,false),'https://wiki.biligame.com/nzwl/NZM-Sandbox/Weapons/'+encodeURIComponent('\u7cbe\u7edd\u517d\u795e'));
+assert.throws(()=>smokeRoutes(makePlan(true),true),/production plan/);
+assert.throws(()=>smokePageUrl({path:'/weapons',title:'../Escape'},true),/Unsafe/);
+assert(targetDocument('https://wiki.biligame.com/nzwl/Weapons'));
+assert(!targetDocument('https://wiki.biligame.com/tools/Weapons'));
+assert(!targetDocument('https://nzm-wiki.com/weapons'));
+assert(!targetDocument('https://wiki.biligame.com.evil.test/nzwl/Weapons'));
+console.log('Live smoke plan/path/target guard tests passed');

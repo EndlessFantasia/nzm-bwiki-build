@@ -11,8 +11,9 @@
   if (window.__NZM_BWIKI_BOOTSTRAP__) return;
   window.__NZM_BWIKI_BOOTSTRAP__ = true;
 
-  function rawTitle(title, kind) {
+  function rawTitle(title, kind, cacheVersion) {
     const query = new URLSearchParams({ title, action: 'raw', ctype: MIME[kind] });
+    if (cacheVersion) query.set('v', cacheVersion);
     return new URL(PATH + '?' + query, WIKI);
   }
   function permittedRaw(value, kind) {
@@ -22,8 +23,9 @@
     if (url.origin !== WIKI || url.pathname !== PATH || url.hash || url.username || url.password ||
         !/^MediaWiki:NZM\/[A-Za-z0-9._/-]+$/.test(title) || title.split('/').some(p => p === '..' || p === '.') ||
         !title.endsWith('.' + kind) || q.get('action') !== 'raw' || q.get('ctype') !== MIME[kind] ||
-        [...q.keys()].some(k => !['title', 'action', 'ctype', 'oldid'].includes(k)) ||
+        [...q.keys()].some(k => !['title', 'action', 'ctype', 'oldid', 'v'].includes(k)) ||
         [...new Set(q.keys())].some(k => q.getAll(k).length !== 1) ||
+        (q.has('v') && (title !== 'MediaWiki:NZM/ActiveRelease.json' || !/^\d{1,16}$/.test(q.get('v')))) ||
         (q.has('oldid') && !/^\d+$/.test(q.get('oldid')))) {
       throw new Error('Disallowed NZM release URL');
     }
@@ -92,10 +94,16 @@
   }
   async function loadRelease(root) {
     let expected = root.dataset.nzmVersion || '';
-    let manifestUrl = root.dataset.nzmManifest;
+    // BWIKI Widget parameters may receive an additional entity-escaping pass.
+    // Decode only the separator in this DOM attribute; permittedRaw still
+    // enforces the exact same-origin title/action/ctype allowlist.
+    let manifestUrl = root.dataset.nzmManifest?.replace(/&amp;/g, '&');
     let manifestParts = root.dataset.nzmManifestParts ? JSON.parse(root.dataset.nzmManifestParts) : undefined;
     if (!manifestUrl) {
-      const pointer = await json(rawTitle('MediaWiki:NZM/ActiveRelease.json', 'json'), { cache: 'no-cache' });
+      // The target CDN caches unversioned raw URLs for an hour, even after
+      // an edit. A stable 30s bucket keeps the mutable pointer fresh while
+      // all content-addressed release resources retain normal cache keys.
+      const pointer = await json(rawTitle('MediaWiki:NZM/ActiveRelease.json', 'json', String(Math.floor(Date.now() / 30000))), { cache: 'no-cache' });
       if (typeof pointer?.release !== 'string' || typeof pointer?.manifest !== 'string') throw new Error('Invalid active release');
       if (expected && expected !== pointer.release) throw new Error('Active release mismatch');
       expected = pointer.release;

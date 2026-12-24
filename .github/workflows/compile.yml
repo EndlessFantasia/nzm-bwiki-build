@@ -22,6 +22,11 @@ on:
         type: boolean
         required: false
         default: false
+      capture_approvals:
+        description: Read live Homepage/Sidebar baselines for first-cutover approval (not needed for incremental CI)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -110,6 +115,7 @@ jobs:
         env:
           PLAN_MODE: ${{ inputs.native_plan }}
           NATIVE_TEXT: ${{ inputs.native_text }}
+          CAPTURE_APPROVALS: ${{ inputs.capture_approvals }}
         shell: bash
         run: |
           set -euo pipefail
@@ -123,7 +129,9 @@ jobs:
           node scripts/bwiki-release-plan.mjs "${sandbox[@]}"
           if [[ "$PLAN_MODE" == full ]]; then
             node scripts/bwiki-release-plan.mjs "${common[@]}" --include-navigation --out .cache/native-plan
-            node scripts/bwiki-approve-existing.mjs .cache/native-plan/approved-replacements.json
+            if [[ "$CAPTURE_APPROVALS" == true ]]; then
+              node scripts/bwiki-approve-existing.mjs .cache/native-plan/approved-replacements.json
+            fi
           fi
 
       - name: Upload reviewed native publication plan
@@ -138,7 +146,6 @@ jobs:
             builder/.cache/native-plan/release-plan.json
             builder/.cache/native-plan/workspace/
             builder/.cache/native-plan/public-inventory.json
-            builder/.cache/native-plan/approved-replacements.json
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14

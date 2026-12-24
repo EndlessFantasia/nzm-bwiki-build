@@ -1,3 +1,5 @@
+import {NATIVE_UI_MODELS,NATIVE_UI_TITLES} from './bwiki-native-ui.mjs';
+import {buildImportXml} from './bwiki-import-xml.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -9,7 +11,7 @@ const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const EXPECTED_USER='3494356482787443';
 const MAX_PAGE=2*1024*1024-1;
 const MAX_BATCH=20;
-const STAGE=['stage-native-resources','stage-loader','stage-routes'];
+const STAGE=['stage-native-resources','stage-loader','stage-native-ui','stage-routes'];
 const ACTIVATE=['activate-pointer','stage-navigation','activate-homepage'];
 const RESOURCE=/^MediaWiki:NZM\/resource\/(?:js\/[0-9a-f]{64}\.js|css\/[0-9a-f]{64}\.css|(?:data|shards)\/[0-9a-f]{64}\.(?:json|txt))$/;
 const RELEASE=/^MediaWiki:NZM\/release\/[a-zA-Z0-9.-]+\/[0-9a-f]{64}\.json$/;
@@ -31,6 +33,7 @@ function validateTitle(op,sandbox){
  check(typeof title==='string'&&Buffer.byteLength(title)<=255&&!/[\x00-\x1f\x7f%#<>\[\]{}|\\]/u.test(title)&&title.split('/').every(s=>s&&s!=='.'&&s!=='..'),'Invalid publication title');
  if(phase==='stage-native-resources'){check(immutable(title),'Resource outside immutable native namespace');const ext=title.split('.').at(-1);check(contentModel===({js:'javascript',css:'css',json:'json',txt:'text'})[ext],'Resource content model mismatch');}
  else if(phase==='stage-loader'){check(sandbox?((title==='MediaWiki:NZM/Sandbox/Loader.js'&&contentModel==='javascript')||(title==='Widget:NZM-Sandbox'&&contentModel==='wikitext')):((title==='MediaWiki:NZM/Loader.js'&&contentModel==='javascript')||(title==='Widget:NZM'&&contentModel==='wikitext')),'Invalid loader or Widget title');}
+ else if(!sandbox&&phase==='stage-native-ui'){check(Object.hasOwn(NATIVE_UI_MODELS,title)&&NATIVE_UI_MODELS[title]===contentModel,'Invalid managed native UI title/model');}
  else if(phase==='stage-routes'){const route=sandbox?title.slice('NZM-Sandbox/'.length):title;check((!sandbox||title.startsWith('NZM-Sandbox/'))&&(ENGLISH_ROUTE.test(route)||(sandbox&&route===HOME))&&contentModel==='wikitext','Route title outside permitted publication namespace');}
  else if(!sandbox&&phase==='stage-navigation'){check(title==='MediaWiki:Sidebar'&&contentModel==='wikitext','Invalid navigation title');}
  else if(!sandbox&&phase==='activate-pointer'){check(title==='MediaWiki:NZM/ActiveRelease.json'&&contentModel==='json','Invalid pointer title');}
@@ -56,6 +59,10 @@ export async function loadPublication(planFile,mode){
  check(Array.isArray(plan.native.nativeItems)&&plan.native.nativeItems.length===metadata.size,'Native resource inventory incomplete');
  for(const item of plan.native.nativeItems){const op=metadata.get(item.title);check(op&&op.sha256===item.sha256&&op.contentModel===item.contentModel&&op.bytes===item.bytes,'Native resource inventory mismatch');}
  check(ops.filter(o=>o.phase==='stage-loader').length===2&&ops.some(o=>o.phase==='stage-routes'),'Loader, Widget and route operations required');
+ const nativeUiOps=ops.filter(o=>o.phase==='stage-native-ui');
+ if(plan.nativeUi||nativeUiOps.length){
+  check(!plan.sandbox&&plan.nativeUi?.schema===1&&Array.isArray(plan.nativeUi.titles)&&plan.nativeUi.titles.length===NATIVE_UI_TITLES.length&&NATIVE_UI_TITLES.every(t=>plan.nativeUi.titles.includes(t))&&nativeUiOps.length===NATIVE_UI_TITLES.length&&NATIVE_UI_TITLES.every(t=>nativeUiOps.some(o=>o.title===t)),'Managed host UI inventory incomplete');
+ }
  const order=STAGE.concat(ACTIVATE);ops.sort((a,b)=>order.indexOf(a.phase)-order.indexOf(b.phase)||(a.title===plan.native.manifestTitle?1:b.title===plan.native.manifestTitle?-1:a.title.localeCompare(b.title)));
  if(!plan.sandbox){
   check(ops.filter(o=>o.phase==='activate-pointer').length===1&&ops.filter(o=>o.phase==='activate-homepage').length===1,'Pointer and homepage required');
@@ -70,7 +77,7 @@ function priorIndex(previous){
  return map;
 }
 function approvedIndex(approvals){
- const map=new Map();for(const item of approvals?.pages||[]){check([HOME,'MediaWiki:Sidebar'].includes(item.title)&&hashPattern.test(item.sha256)&&Number.isSafeInteger(item.revId)&&item.revId>0&&!map.has(item.title),'Invalid reviewed replacement');map.set(item.title,item);}return map;
+ const map=new Map();for(const item of approvals?.pages||[]){check([HOME,'MediaWiki:Sidebar',...NATIVE_UI_TITLES].includes(item.title)&&hashPattern.test(item.sha256)&&Number.isSafeInteger(item.revId)&&item.revId>0&&!map.has(item.title),'Invalid reviewed replacement');map.set(item.title,item);}return map;
 }
 export function classify(op,baseline,previous,approved){
  check(baseline?.title===op.title&&typeof baseline.exists==='boolean','Canonical BWIKI title mismatch: '+op.title);
@@ -81,10 +88,10 @@ export function classify(op,baseline,previous,approved){
  if(hash===op.sha256&&baseline.text===op.text)return 'unchanged';
  if(immutable(op.title))throw new Error('Immutable resource conflict: '+op.title);
  if(previous?.sha256===hash&&previous.contentModel===baseline.contentModel)return 'update';
- if([HOME,'MediaWiki:Sidebar'].includes(op.title)&&approved?.sha256===hash&&approved.revId===baseline.revId)return 'update';
+ if([HOME,'MediaWiki:Sidebar',...NATIVE_UI_TITLES].includes(op.title)&&approved?.sha256===hash&&approved.revId===baseline.revId)return 'update';
  throw new Error('Existing unmanaged or changed title: '+op.title);
 }
-async function newCheckpoint(directory,mode,version){
+export async function newCheckpoint(directory,mode,version){
  await fs.mkdir(directory,{recursive:true});
  const file=path.join(directory,'checkpoint.jsonl');
  const record=entry=>fs.appendFile(file,JSON.stringify({version,mode,...entry})+'\n','utf8');
@@ -97,11 +104,12 @@ async function newCheckpoint(directory,mode,version){
  }
  return {record,backup};
 }
-export async function publish({api,publication,mode,previous,approvals,checkpoint,batchSize=MAX_BATCH,maxBatches=Infinity,bulkImport=false,log=console.log}){
+export async function publish({api,publication,mode,previous,approvals,checkpoint,batchSize=MAX_BATCH,maxBatches=Infinity,bulkImport=false,bulkResources=false,log=console.log}){
  check(Number.isSafeInteger(batchSize)&&batchSize>=1&&batchSize<=MAX_BATCH,'Invalid batch size');
  check(maxBatches===Infinity||Number.isSafeInteger(maxBatches)&&maxBatches>=1,'Invalid batch count');
  const {plan,ops}=publication,prior=priorIndex(previous),approved=approvedIndex(approvals);
  check(!bulkImport||(mode==='stage'&&!plan.sandbox),'Bulk XML import only for production stage routes');
+ check(!bulkResources||(mode==='stage'||mode==='sandbox'),'Bulk resource import only for staged immutable resources');
  const identity=await api.authenticate();check(identity.name===EXPECTED_USER,'Wrong BWIKI account');
  for(const right of ['edit','createpage','editinterface','editwidgets'])check(identity.rights.includes(right),'Missing required permission: '+right);
  if(identity.rateMetadata)log('Verified rate metadata: '+JSON.stringify(identity.rateMetadata));
@@ -139,7 +147,7 @@ export async function publish({api,publication,mode,previous,approvals,checkpoin
     for(const {op,revId} of pending)await checkpoint.record({title:op.title,status:'verification-failed',revId,sha256:op.sha256,code:error instanceof BwikiApiError?error.code:'publication-error',uncertain:true});
     // The edit response was successful; do not replay it after a failed
     // readback. A subsequent run must re-read the exact public revision.
-    throw new BwikiApiError(error instanceof BwikiApiError?error.code:'post-edit-verification-failed',{uncertain:true});
+    throw new BwikiApiError(error instanceof BwikiApiError?error.code:'post-edit-verification-failed',{uncertain:true,retryAfterMs:error instanceof BwikiApiError?error.retryAfterMs:null});
    }
    for(const {op,revId,backupFile} of pending){
     edited++;await checkpoint.record({title:op.title,status:'verified',revId,sha256:op.sha256,backupFile});log('verified: '+op.title+' rev '+revId);
@@ -148,15 +156,25 @@ export async function publish({api,publication,mode,previous,approvals,checkpoin
   }
   for(let i=0;i<prepared.length;i++){
    const {op,live,decision}=prepared[i];
-   if(bulkImport&&decision==='create'&&op.phase==='stage-routes'){
+   const resourceImport=bulkResources&&decision==='create'&&op.phase==='stage-native-resources'&&immutable(op.title);
+   const routeImport=bulkImport&&decision==='create'&&op.phase==='stage-routes';
+   const importSummary='NZM Wiki initial managed '+(resourceImport?'resources ':'routes ')+plan.version;
+   // Exact XML-escaped byte budget. A resource that cannot fit alone follows
+   // the normal CAS edit path; do not alter the immutable release payload.
+   const fitsResource=group=>{
+    try{buildImportXml(group,{author:EXPECTED_USER,summary:importSummary,timestamp:'2026-01-01T00:00:00Z',resources:true});return true;}
+    catch(error){if(error.message==='XML import exceeds 1 MiB')return false;throw error;}
+   };
+   if(routeImport||(resourceImport&&fitsResource([op]))){
     await verifyPending();
     const group=[op];
-    // Contiguous live-missing route stubs, at most outer batch size (20),
-    // never resource/interface/activation or existing pages.
-    while(i+1<prepared.length&&group.length<20&&prepared[i+1].decision==='create'&&prepared[i+1].op.phase==='stage-routes'){group.push(prepared[++i].op);}
+    while(i+1<prepared.length&&group.length<20&&prepared[i+1].decision==='create'&&prepared[i+1].op.phase===op.phase){
+     const next=prepared[i+1].op;if(resourceImport&&(!immutable(next.title)||!fitsResource([...group,next])))break;
+     group.push(next);i++;
+    }
     for(const item of group)await checkpoint.record({title:item.title,status:'import-pending',sha256:item.sha256,baselineRevId:null});
     try{
-     const results=await api.importPages({pages:group.map(({title,text,contentModel})=>({title,text,contentModel})),summary:'NZM Wiki initial managed routes '+plan.version});
+     const results=await api.importPages({pages:group.map(({title,text,contentModel})=>({title,text,contentModel})),summary:importSummary,resources:resourceImport});
      check(results.length===group.length&&results.every((r,index)=>r.status==='verified'&&r.title===group[index].title&&Number.isSafeInteger(r.revId)&&r.revId>0),'Import verification result invalid');
      for(let j=0;j<group.length;j++){const item=group[j],r=results[j];edited++;await checkpoint.record({title:item.title,status:'verified-import',revId:r.revId,sha256:item.sha256});log('verified-import: '+item.title+' rev '+r.revId);}
     }catch(error){
@@ -202,7 +220,7 @@ export async function publish({api,publication,mode,previous,approvals,checkpoin
  return {complete,edited,unchanged,batches};
 }
 function cliArgs(args){
- const fields={};for(let i=0;i<args.length;){const key=args[i++];check(!Object.hasOwn(fields,key),'Duplicate publication argument');if(key==='--bulk-import'){fields[key]=true;continue;}const value=args[i++];check(['--mode','--plan','--previous-plan','--approved-replacements','--checkpoint','--batch-size','--max-batches'].includes(key)&&value,'Invalid publication argument');fields[key]=value;}return fields;
+ const fields={};for(let i=0;i<args.length;){const key=args[i++];check(!Object.hasOwn(fields,key),'Duplicate publication argument');if(key==='--bulk-import'||key==='--bulk-resources'){fields[key]=true;continue;}const value=args[i++];check(['--mode','--plan','--previous-plan','--approved-replacements','--checkpoint','--batch-size','--max-batches'].includes(key)&&value,'Invalid publication argument');fields[key]=value;}return fields;
 }
 async function main(){
  const env=process.env;check(env.GITHUB_ACTIONS==='true'&&env.CI==='true'&&env.GITHUB_REF==='refs/heads/main'&&env.BWIKI_PROTECTED_DEPLOY==='1','Protected main deployment only');
@@ -233,7 +251,7 @@ async function main(){
  check(mode!=='sandbox'||!approvals,'Sandbox cannot replace homepage or Sidebar');
  const checkpoint=await newCheckpoint(resolveCache(args['--checkpoint']||path.join(path.dirname(planFile),'publisher')),mode,publication.plan.version);
  const api=new BwikiApiClient({cookie:'SESSDATA='+env.BWIKI_SESSDATA,expectedUser:EXPECTED_USER,allowWrite:true,minIntervalMs:1800,maxPageBytes:MAX_PAGE});
- const result=await publish({api,publication,mode,previous,approvals,checkpoint,batchSize:args['--batch-size']?Number(args['--batch-size']):MAX_BATCH,maxBatches:args['--max-batches']?Number(args['--max-batches']):Infinity,bulkImport:args['--bulk-import']===true});
+ const result=await publish({api,publication,mode,previous,approvals,checkpoint,batchSize:args['--batch-size']?Number(args['--batch-size']):MAX_BATCH,maxBatches:args['--max-batches']?Number(args['--max-batches']):Infinity,bulkImport:args['--bulk-import']===true,bulkResources:args['--bulk-resources']===true});
  console.log(JSON.stringify(result));if(!result.complete)process.exitCode=2;
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(error=>{console.error(error instanceof Error?error.message:'BWIKI publication failed');process.exitCode=1;});

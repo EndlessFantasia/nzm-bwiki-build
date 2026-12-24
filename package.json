@@ -9,7 +9,7 @@
     "build": "node scripts/build.mjs",
     "preview": "node scripts/preview.mjs",
     "plan": "node scripts/publish-plan.mjs",
-    "test": "node scripts/test-arithmetic.mjs && node scripts/test-filing.mjs && node scripts/test-weapon-image-dimensions.mjs && node scripts/test-bwiki-api.mjs && node scripts/test-bwiki-release-plan.mjs && node scripts/test-bwiki-publish.mjs && node scripts/test-native-json.mjs",
+    "test": "node scripts/test-arithmetic.mjs && node scripts/test-filing.mjs && node scripts/test-weapon-image-dimensions.mjs && node scripts/test-bwiki-api.mjs && node scripts/test-bwiki-import.mjs && node scripts/test-bwiki-live-smoke-paths.mjs && node scripts/test-bwiki-release-plan.mjs && node scripts/test-bwiki-publish.mjs && node scripts/test-bwiki-incremental.mjs && node scripts/test-bwiki-native-ui.mjs && node scripts/test-native-json.mjs",
     "test:css": "node scripts/test-css-scope.mjs",
     "test:preview": "node scripts/preview-smoke.mjs"
   }

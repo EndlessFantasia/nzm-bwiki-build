@@ -1,3 +1,4 @@
+import {nativeUiPages,NATIVE_UI_TITLES} from './bwiki-native-ui.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -105,7 +106,7 @@ export async function buildPlan(options={}){
  const baselinePages=Object.fromEntries(Array.isArray(baseline?.pages)?baseline.pages.map(p=>[p.title,p]):Object.entries(baseline?.pages||{}));
  const operations=[],sandboxNotes=[];
  const allow=new Set(options.allowReplace||[]);
- for(const title of allow)if(![homepage,'MediaWiki:Sidebar'].includes(title))throw Error('Only explicitly reviewed homepage or Sidebar can replace unmanaged content');
+ for(const title of allow)if(![homepage,'MediaWiki:Sidebar',...NATIVE_UI_TITLES].includes(title))throw Error('Only explicitly reviewed homepage, Sidebar or four managed host UI pages can replace unmanaged content');
  async function stage(title,text,contentModel,phase) {
   text=contentModel==='json'?canonicalWikiJson(JSON.parse(text)):canonicalWikiText(text);
   safeTitle(title);
@@ -124,6 +125,10 @@ export async function buildPlan(options={}){
  for(const r of routes.filter(r=>r.path!=='/'||sandbox))await stage((sandbox?'NZM-Sandbox/':'')+r.title,marker+'{{#widget:'+(sandbox?'NZM-Sandbox':'NZM')+'|route='+r.path+(sandbox&&native?'|manifest='+native.manifestUrl+'|version='+release.version+'|sandbox=1':'')+'}}\n[https://nzm-wiki.com'+r.path+' 原站]','wikitext','stage-routes');
  if(options.loader&&options.widget){
   const loader=await fs.readFile(inside(root,options.loader),'utf8');let widget=await fs.readFile(inside(root,options.widget),'utf8');
+  // Raw BWIKI loader URLs are edge-cached. Bind the stable Widget script
+  // reference to the exact canonical loader content, not to a release ID.
+  const loaderVersion=sha(Buffer.from(canonicalWikiText(loader))).slice(0,12);
+  widget=widget.replace(/(&amp;ctype=text%2Fjavascript)(?=")/i,'$1&amp;v='+loaderVersion);
   if(sandbox){
    const replaced=widget.replace(/MediaWiki(?::|%3A)NZM(?:\/|%2F)Loader\.js/gi,m=>m.includes('%2F')||m.includes('%2f')?'MediaWiki%3ANZM%2FSandbox%2FLoader.js':'MediaWiki:NZM/Sandbox/Loader.js');
    if(replaced===widget&&!/NZM(?:\/|%2F)Sandbox(?:\/|%2F)Loader\.js/i.test(widget))throw Error('Sandbox Widget template does not identify loader raw URL');
@@ -132,6 +137,7 @@ export async function buildPlan(options={}){
   await stage(sandbox?'MediaWiki:NZM/Sandbox/Loader.js':'MediaWiki:NZM/Loader.js',loader,'javascript','stage-loader');
   await stage(sandbox?'Widget:NZM-Sandbox':'Widget:NZM',widget,'wikitext','stage-loader');
  }else sandboxNotes.push('Production loader/Widget not supplied; no unverified implementation staged.');
+ if(native&&!sandbox){for(const ui of await nativeUiPages({root,commit:release.commit}))await stage(ui.title,ui.text,ui.contentModel,ui.phase);}
  const titleByPath=new Map(routes.map(r=>[r.path,r.title]));
  const links=item=>titleByPath.has(item.href)?'** '+titleByPath.get(item.href)+'|'+item.label:null;
  if(!sandbox){
@@ -146,11 +152,11 @@ export async function buildPlan(options={}){
  await stage('MediaWiki:NZM/ActiveRelease.json',json(pointer),'json','activate-pointer');
  await stage(homepage,marker+'{{#widget:NZM|route=/}}\n<div class="nzm-source-attribution">来源：[https://nzm-wiki.com/ 逆战未来维基（nzm-wiki）] · 代码 AGPL-3.0-only · 内容 CC BY-SA 4.0</div>\n','wikitext','activate-homepage');
  }
- const phaseOrder=['stage-native-resources','stage-loader','stage-routes','stage-navigation','activate-pointer','activate-homepage'];
+ const phaseOrder=['stage-native-resources','stage-loader','stage-native-ui','stage-routes','stage-navigation','activate-pointer','activate-homepage'];
  operations.sort((a,b)=>phaseOrder.indexOf(a.phase)-phaseOrder.indexOf(b.phase)||a.title.localeCompare(b.title));
  const counts={};for(const op of operations)counts[op.decision]=(counts[op.decision]||0)+1;
  const plan={schema:1,mode:'production-plan-only',sandbox,native,includeNavigation:!!options.includeNavigation,navigationCandidate:sandbox?null:'navigation-candidate.wikitext',version:release.version,commit:release.commit,static:{directory:'static/'+release.version,base,mirrors,manifestSha256:index.manifestSha256,files:staticFiles.length,bytes:staticFiles.reduce((a,f)=>a+f.bytes,0)},publicInventory:'public-inventory.json',operations,
-  counts,readyForApply:false,requiredBeforeApply:[native?'Authorized native raw same-origin ESM/CSS/JSON and font CSP sandbox passed; verify every native resource hash.':'Static hosts deployed and byte-hash verified; CORS and ESM/CSS MIME verified.', 'Authorized real BWIKI sandbox passed browser PC/mobile and offline fallback; verify namespace content models and effective API limits.', 'All remote baselines read and approved, no unresolved conflict, no unverified read-required action.', 'Explicit approval of staged Sidebar/homepage and native platform attribution.', ...sandboxNotes],
+  nativeUi:native&&!sandbox?{schema:1,titles:NATIVE_UI_TITLES}:null,counts,readyForApply:false,requiredBeforeApply:[native?'Authorized native raw same-origin ESM/CSS/JSON and font CSP sandbox passed; verify every native resource hash.':'Static hosts deployed and byte-hash verified; CORS and ESM/CSS MIME verified.', 'Authorized real BWIKI sandbox passed browser PC/mobile and offline fallback; verify namespace content models and effective API limits.', 'All remote baselines read and approved, no unresolved conflict, no unverified read-required action.', 'Explicit approval of staged Sidebar/homepage and native platform attribution.', ...sandboxNotes],
   ordering:[native?'Publish content-addressed native resources; verify raw MIME, content hashes and manifest':'Publish immutable static payload to approved hosts; verify index + manifest','Test independent sandbox without changing homepage or navigation','Stage managed loader and native route stubs using 20-page or smaller batches with revid/createonly guards and rate limit','Review and update Sidebar only if explicitly approved','Switch ActiveRelease pointer only after all previous steps verified','Switch root homepage last; keep all previous pages and version assets','Rollback existing changed pages in reverse phase order only against verified write revid/hash; never delete old or created pages'],
   batch:{maximumPlannedPages:20,delayMilliseconds:1500,stopOnAnyConflictOrError:true,assert:'user',maxlag:5,checkpoint:'record actual returned revid and post-write hash for each operation'},
   oldPagesPolicy:'never delete; no redirects or compatibility aliases for old Chinese route titles'};
