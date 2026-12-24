@@ -1,0 +1,257 @@
+import crypto from 'node:crypto';
+
+const DEFAULT_API='https://wiki.biligame.com/nzwl/api.php';
+const SAFE_RETRY_CODES=new Set(['maxlag','readonly','ratelimited']);
+const READ_METHODS=new Set(['query','paraminfo']);
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const exactApi=url=>{const u=new URL(url);if(u.href!==DEFAULT_API)throw new Error('BWIKI API target is not approved');return u.href;};
+const safeCode=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,90}$/.test(value)?value:'unrecognized-error';
+export class BwikiApiError extends Error {
+  constructor(code,{uncertain=false}={}){super('BWIKI API: '+safeCode(code));this.name='BwikiApiError';this.code=safeCode(code);this.uncertain=uncertain;}
+}
+export function toSha1Hex(value){
+  if(typeof value!=='string')return null;
+  if(/^[0-9a-f]{40}$/i.test(value))return value.toLowerCase();
+  if(!/^[0-9a-z]{1,31}$/i.test(value))return null;
+  let n=0n;for(const c of value.toLowerCase())n=n*36n+BigInt(parseInt(c,36));
+  if(n>=(1n<<160n))return null;return n.toString(16).padStart(40,'0');
+}
+function sha1(data){return crypto.createHash('sha1').update(data).digest('hex');}
+function positiveInt(value,label,max=Number.MAX_SAFE_INTEGER){if(!Number.isSafeInteger(value)||value<=0||value>max)throw new Error('Invalid '+label);return value;}
+function safeTitle(title){if(typeof title!=='string'||!title.trim()||title.length>255||/[\r\n\x00-\x1f|{}\[\]<>]/.test(title))throw new Error('Invalid wiki title');return title;}
+function safeFilename(filename){safeTitle(filename);if(/[\\/:?#]/.test(filename)||filename==='.'||filename==='..')throw new Error('Invalid upload filename');return filename;}
+function validTime(s){return typeof s==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(s);}
+function summaryText(value){if(typeof value!=='string'||value.length===0||Buffer.byteLength(value,'utf8')>500||/[\x00-\x1f]/.test(value))throw new Error('Invalid edit summary');return value;}
+function cookieParts(header){
+  const map=new Map();
+  if(!header)return map;
+  if(typeof header!=='string'||/[\r\n\x00]/.test(header))throw new Error('Invalid BWIKI authentication cookie');
+  for(const part of header.split(';')){
+    const i=part.indexOf('=');if(i<1)throw new Error('Invalid BWIKI authentication cookie');
+    const key=part.slice(0,i).trim(), value=part.slice(i+1).trim();
+    if(!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key)||/[\r\n;]/.test(value))throw new Error('Invalid BWIKI authentication cookie');
+    map.set(key,value);
+  }
+  return map;
+}
+function isWriteAuthorized(env){
+  // These checks are a defense in depth, not evidence of configured environment
+  // protection. Workflow must use protected environment and expose flag+secrets
+  // only to its deployment command on the protected main ref.
+  return env.GITHUB_ACTIONS==='true'&&env.CI==='true'&&env.BWIKI_PROTECTED_DEPLOY==='1'&&env.GITHUB_REF==='refs/heads/main';
+}
+export class BwikiApiClient {
+  #apiUrl;#fetch;#cookies;#username;#password;#expectedUser;#allowWrite;#env;#identity=null;#csrf=null;
+  #lastRequest=0;#scheduler=Promise.resolve();#minInterval;#retryCount;#timeout;#sleep;#maxPageBytes;#maxUploadBytes;#chunkSize;
+  constructor({apiUrl=DEFAULT_API,cookie,botUsername,botPassword,expectedUser,allowWrite=false,env=process.env,
+      fetchImpl=globalThis.fetch,minIntervalMs=850,retryCount=3,timeoutMs=30000,sleep=delay,
+      maxPageBytes=1_048_576,maxUploadBytes=8_388_608,chunkSize=1_048_576}={}){
+    this.#apiUrl=exactApi(apiUrl);
+    if(typeof fetchImpl!=='function')throw new Error('Invalid fetch function');
+    if(fetchImpl===globalThis.fetch&&env!==process.env)throw new Error('Custom deployment environment is only permitted for an isolated mock transport');
+    this.#fetch=fetchImpl;this.#cookies=cookieParts(cookie);this.#username=botUsername;this.#password=botPassword;
+    this.#expectedUser=expectedUser;this.#allowWrite=allowWrite===true;this.#env=env;
+    if((botUsername&&!botPassword)||(!botUsername&&botPassword))throw new Error('Incomplete bot credentials');
+    if(!Number.isSafeInteger(minIntervalMs)||minIntervalMs<0||(fetchImpl===globalThis.fetch&&minIntervalMs<500))throw new Error('Invalid API throttle');
+    if(!Number.isSafeInteger(retryCount)||retryCount<0||retryCount>5)throw new Error('Invalid retry count');
+    this.#retryCount=retryCount;this.#minInterval=minIntervalMs;this.#timeout=positiveInt(timeoutMs,'API timeout',120000);
+    this.#sleep=sleep;this.#maxPageBytes=positiveInt(maxPageBytes,'page byte limit',16*1024*1024);
+    this.#maxUploadBytes=positiveInt(maxUploadBytes,'upload byte limit',128*1024*1024);
+    this.#chunkSize=positiveInt(chunkSize,'upload chunk size',4*1024*1024);
+  }
+  #gate(){if(!this.#allowWrite||!isWriteAuthorized(this.#env)||typeof this.#expectedUser!=='string'||!this.#expectedUser.trim()||(!this.#cookies.size&&!this.#username))throw new Error('BWIKI write refused: protected Actions deployment and verified expected account required');}
+  async #throttle(){
+    const next=this.#scheduler.then(async()=>{const wait=this.#lastRequest+this.#minInterval-Date.now();if(wait>0)await this.#sleep(wait);this.#lastRequest=Date.now();});
+    this.#scheduler=next.catch(()=>{});await next;
+  }
+  #headers(){
+    const headers={'User-Agent':'NZM-Wiki-Build/1.0 (https://github.com/EndlessFantasia/nzm-bwiki-build)','Accept':'application/json'};
+    if(this.#cookies.size)headers.Cookie=Array.from(this.#cookies,([k,v])=>k+'='+v).join('; ');
+    return headers;
+  }
+  #absorb(res){
+    for(const str of res.headers?.getSetCookie?.()||[]){
+      const raw=str.split(';',1)[0],i=raw.indexOf('=');
+      if(i<1)continue;
+      const key=raw.slice(0,i).trim(),value=raw.slice(i+1).trim();
+      if(!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key)||/[\r\n;]/.test(value))continue;
+      if(!value||/;\s*max-age\s*=\s*0(?:;|$)/i.test(str)||value==='deleted')this.#cookies.delete(key);
+      else this.#cookies.set(key,value);
+    }
+  }
+  async #request(params,{write=false,form=null,login=false}={}){
+    const action=String(params.action);
+    if(write)this.#gate();
+    else if(!READ_METHODS.has(action))throw new Error('Read-only BWIKI API operation refused');
+    if(!write&&form)throw new Error('Read-only multipart operation refused');
+    if(write&&!login&&(!this.#identity||this.#identity.name!==this.#expectedUser))throw new Error('BWIKI account identity not verified');
+    const fields={format:'json',formatversion:'2',maxlag:'5',...params};
+    if(write&&!login){fields.assert='user';fields.assertuser=this.#expectedUser;}
+    let attempts=0;
+    for(;;){
+      await this.#throttle();
+      let response,data;
+      try{
+        const url=new URL(this.#apiUrl);
+        let body;const headers=this.#headers();
+        // Never put secrets in a URL or follow redirects to other hosts.
+        if(write){
+          if(form){body=new FormData();for(const [k,v] of form.entries())body.append(k,v);for(const [k,v] of Object.entries(fields))body.set(k,String(v));}
+          else{body=new URLSearchParams(Object.entries(fields).map(([k,v])=>[k,String(v)]));headers['Content-Type']='application/x-www-form-urlencoded';}
+        }else for(const [k,v] of Object.entries(fields))url.searchParams.set(k,String(v));
+        response=await this.#fetch(url,{method:write?'POST':'GET',headers,body,redirect:'error',signal:AbortSignal.timeout(this.#timeout)});
+        this.#absorb(response);
+        if(!response.ok){
+          // An HTTP or transport failure may happen *after* a change commits.
+          // Never retry an ambiguous write.
+          if(!write&&[429,500,502,503,504].includes(response.status)&&attempts<this.#retryCount){await this.#sleep(this.#retryDelay(attempts++,response));continue;}
+          throw new BwikiApiError('http-'+response.status,{uncertain:write});
+        }
+        data=await response.json();
+      }catch(err){
+        if(err instanceof BwikiApiError)throw err;
+        if(!write&&attempts<this.#retryCount){await this.#sleep(this.#retryDelay(attempts++));continue;}
+        // Do not expose transport error text, response body, request or headers.
+        throw new BwikiApiError('transport-or-invalid-json',{uncertain:write});
+      }
+      if(!data||typeof data!=='object')throw new BwikiApiError('invalid-response',{uncertain:write});
+      if(data.error){
+        const code=safeCode(data.error.code);
+        if(SAFE_RETRY_CODES.has(code)&&attempts<this.#retryCount){await this.#sleep(this.#retryDelay(attempts++,response));continue;}
+        throw new BwikiApiError(code);
+      }
+      return data;
+    }
+  }
+  #retryDelay(attempt,response){
+    const header=response?.headers?.get?.('retry-after');
+    const parsed=header==null?0:/^\d+(?:\.\d+)?$/.test(header)?Number(header)*1000:Date.parse(header)-Date.now();
+    const requested=Number.isFinite(parsed)?Math.max(0,parsed):0;
+    if(requested>300_000)throw new BwikiApiError('retry-after-exceeds-ci-budget');
+    return Math.max(Math.min(30_000,1000*2**attempt),requested);
+  }
+  async authenticate(){
+    this.#gate();
+    if(this.#username){
+      const initial=await this.#request({action:'query',meta:'tokens',type:'login'});
+      const token=initial?.query?.tokens?.logintoken;
+      if(typeof token!=='string'||!token)throw new BwikiApiError('missing-login-token');
+      const result=await this.#request({action:'login',lgname:this.#username,lgpassword:this.#password,lgtoken:token},{write:true,login:true});
+      if(result.login?.result!=='Success')throw new BwikiApiError('bot-password-login-failed');
+    }
+    const result=await this.#request({action:'query',meta:'userinfo|tokens',uiprop:'rights|groups',type:'csrf'});
+    const user=result.query?.userinfo,token=result.query?.tokens?.csrftoken;
+    if(!user||user.anon!==undefined&&user.anon!==false||!user.id||user.name!==this.#expectedUser||typeof token!=='string'||!token||token==='+\\')throw new BwikiApiError('identity-or-csrf-not-verified');
+    this.#identity={name:user.name,rights:new Set(user.rights||[])};
+    this.#csrf=token;
+    return {name:user.name,rights:[...this.#identity.rights]};
+  }
+  async #ready(right){
+    this.#gate();if(!this.#identity)await this.authenticate();
+    if(right&&!this.#identity.rights.has(right))throw new BwikiApiError('missing-required-right');
+  }
+  async #mutate(fields,form=null){
+    await this.#ready();
+    try{return await this.#request({...fields,token:this.#csrf},{write:true,form});}
+    catch(error){
+      if(error.code!=='badtoken')throw error;
+      // Badtoken is an explicit rejection; refresh exactly once, and assert same account again.
+      this.#identity=null;this.#csrf=null;await this.authenticate();
+      return this.#request({...fields,token:this.#csrf},{write:true,form});
+    }
+  }
+  async siteInfo(){
+    const data=await this.#request({action:'query',meta:'siteinfo',siprop:'general|namespaces|namespacealiases|fileextensions'});
+    return data.query;
+  }
+  async readPage(title){
+    safeTitle(title);
+    const data=await this.#request({action:'query',prop:'revisions',titles:title,rvprop:'ids|timestamp|content|contentmodel',rvslots:'main',curtimestamp:'1'});
+    const page=data.query?.pages?.[0],current=data.curtimestamp;
+    if(!page||!validTime(current)||page.invalid)throw new BwikiApiError('invalid-page-read');
+    if(page.missing)return {title:page.title||title,exists:false,startTimestamp:current,revId:null,timestamp:null,text:null,contentModel:null};
+    const rev=page.revisions?.[0],slot=rev?.slots?.main,text=slot?.content??rev?.content;
+    if(!rev||!Number.isSafeInteger(rev.revid)||rev.revid<=0||!validTime(rev.timestamp)||typeof text!=='string')throw new BwikiApiError('missing-page-revision');
+    return {title:page.title||title,exists:true,startTimestamp:current,revId:rev.revid,timestamp:rev.timestamp,text,contentModel:slot?.contentmodel??rev?.contentmodel??page.contentmodel??null};
+  }
+  async editPage({title,text,baseline,summary,contentModel}){
+    await this.#ready('edit');safeTitle(title);summaryText(summary);
+    if(typeof text!=='string'||Buffer.byteLength(text,'utf8')>this.#maxPageBytes)throw new Error('Page exceeds configured conservative byte limit');
+    if(!baseline||baseline.title!==title||typeof baseline.exists!=='boolean'||!validTime(baseline.startTimestamp))throw new Error('Exact page baseline required');
+    if(baseline.exists&&(!Number.isSafeInteger(baseline.revId)||baseline.revId<=0||!validTime(baseline.timestamp)||typeof baseline.text!=='string'))throw new Error('Existing page revision baseline required');
+    if(!baseline.exists&&(baseline.revId!==null||baseline.timestamp!==null))throw new Error('Invalid missing page baseline');
+    if(title.startsWith('MediaWiki:')&&!this.#identity.rights.has('editinterface'))throw new BwikiApiError('missing-interface-right');
+    if(contentModel&&!['wikitext','javascript','css','json','Scribunto','text'].includes(contentModel))throw new Error('Unsupported content model');
+    if(baseline.exists&&contentModel&&baseline.contentModel&&baseline.contentModel!==contentModel)throw new Error('Content model mismatch; no implicit conversion');
+    if(baseline.exists&&baseline.text===text){
+      const fresh=await this.readPage(title);
+      if(fresh.revId!==baseline.revId||fresh.text!==text)throw new BwikiApiError('editconflict');
+      return {status:'unchanged',revId:fresh.revId,title};
+    }
+    const fields={action:'edit',title,text,summary,notminor:'1',starttimestamp:baseline.startTimestamp,
+      ...(baseline.exists?{nocreate:'1',baserevid:baseline.revId,basetimestamp:baseline.timestamp}:{createonly:'1'}),
+      ...(contentModel?{contentmodel:contentModel}:{})};
+    const result=await this.#mutate(fields);
+    if(result.edit?.result!=='Success'||!Number.isSafeInteger(result.edit.newrevid??result.edit.oldrevid))throw new BwikiApiError('edit-result-unverified',{uncertain:true});
+    const revId=result.edit.newrevid??result.edit.oldrevid;
+    const after=await this.readPage(title);
+    if(after.revId!==revId||after.text!==text)throw new BwikiApiError('post-edit-verification-failed',{uncertain:true});
+    return {status:'edited',revId,title};
+  }
+  async readFile(filename){
+    safeFilename(filename);
+    const result=await this.#request({action:'query',titles:'File:'+filename,prop:'imageinfo',iiprop:'sha1|size'});
+    const page=result.query?.pages?.[0],image=page?.imageinfo?.[0];
+    if(!page||page.invalid)throw new BwikiApiError('invalid-file-read');
+    if(page.missing&&!image)return {exists:false,sha1:null,size:null};
+    const hash=toSha1Hex(image?.sha1);
+    if(!hash||!Number.isSafeInteger(image?.size))throw new BwikiApiError('file-metadata-unavailable');
+    return {exists:true,sha1:hash,size:image.size};
+  }
+  async uploadFile({filename,bytes,description='',comment}){
+    await this.#ready('upload');safeFilename(filename);summaryText(comment);
+    if(typeof description!=='string'||Buffer.byteLength(description,'utf8')>this.#maxPageBytes)throw new Error('Invalid file description');
+    if(!(bytes instanceof Uint8Array)||bytes.byteLength<=0||bytes.byteLength>this.#maxUploadBytes)throw new Error('File exceeds configured conservative upload limit');
+    const buffer=Buffer.from(bytes),hash=sha1(buffer),before=await this.readFile(filename);
+    if(before.exists){
+      if(before.sha1===hash&&before.size===buffer.length)return {status:'unchanged',sha1:hash,filename};
+      throw new BwikiApiError('existing-file-conflict');
+    }
+    const common={action:'upload',filename,comment,text:description};
+    let result;
+    if(buffer.length<=this.#chunkSize){
+      const form=new FormData();form.append('file',new Blob([buffer]),filename);
+      result=await this.#mutate(common,form);
+    }else{
+      let filekey;
+      for(let offset=0;offset<buffer.length;offset+=this.#chunkSize){
+        const end=Math.min(offset+this.#chunkSize,buffer.length),form=new FormData();
+        form.append('chunk',new Blob([buffer.subarray(offset,end)]),filename);
+        const response=await this.#mutate({action:'upload',filename,stash:'1',filesize:buffer.length,offset,...(filekey?{filekey}:{})},form);
+        const upload=response.upload;
+        if(!upload||upload.warnings||!['Continue','Success'].includes(upload.result)||typeof upload.filekey!=='string'||!upload.filekey||
+           (filekey&&upload.filekey!==filekey)||
+           (upload.offset!==undefined&&Number(upload.offset)!==end)||
+           (end<buffer.length&&(upload.result!=='Continue'||Number(upload.offset)!==end))||
+           (end===buffer.length&&upload.result!=='Success'))throw new BwikiApiError('chunk-stash-verification-failed',{uncertain:true});
+        filekey=upload.filekey;
+      }
+      // Never enable ignorewarnings; a same-name file created concurrently must fail closed.
+      result=await this.#mutate({...common,filekey});
+    }
+    if(result.upload?.result!=='Success'||result.upload?.warnings)throw new BwikiApiError('upload-result-unverified',{uncertain:true});
+    const after=await this.readFile(filename);
+    if(!after.exists||after.sha1!==hash||after.size!==buffer.length)throw new BwikiApiError('post-upload-verification-failed',{uncertain:true});
+    return {status:'uploaded',filename,sha1:hash};
+  }
+  async restorePage({baseline,expectedCurrentRevId,summary}){
+    await this.#ready('edit');
+    if(!baseline?.exists||typeof baseline.text!=='string')throw new Error('Restore requires existing page snapshot; automatic deletion is forbidden');
+    if(!Number.isSafeInteger(expectedCurrentRevId)||expectedCurrentRevId<=0)throw new Error('Restore revision guard required');
+    const now=await this.readPage(baseline.title);
+    if(now.revId!==expectedCurrentRevId)throw new BwikiApiError('rollback-conflict');
+    return this.editPage({title:baseline.title,text:baseline.text,baseline:now,summary,contentModel:baseline.contentModel||undefined});
+  }
+}
+
+
