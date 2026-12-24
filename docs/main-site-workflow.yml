@@ -1,0 +1,23 @@
+# Install this file as .github/workflows/bwiki-build.yml in EndlessFantasia/nzm-wiki.
+# Replace BOTH BUILDER_COMMIT_SHA placeholders with the same full, immutable
+# commit SHA of EndlessFantasia/nzm-bwiki-build before committing.
+name: Build BWIKI snapshot
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nzm-bwiki-main-site
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    uses: EndlessFantasia/nzm-bwiki-build/.github/workflows/compile.yml@BUILDER_COMMIT_SHA
+    with:
+      source_ref: ${{ github.sha }}
+      builder_ref: BUILDER_COMMIT_SHA

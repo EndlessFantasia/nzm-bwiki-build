@@ -1,0 +1,97 @@
+name: Compile BWIKI artifact (dry-run only)
+
+on:
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Public main-site source commit SHA, or main tip if omitted
+        type: string
+        required: false
+        default: main
+      builder_ref:
+        description: Exact SHA of this workflow/build repository checkout
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      SOURCE_REPOSITORY: EndlessFantasia/nzm-wiki
+      BUILDER_REPOSITORY: EndlessFantasia/nzm-bwiki-build
+      SOURCE_REF: ${{ inputs.source_ref }}
+      BUILDER_REF: ${{ inputs.builder_ref }}
+      NZM_PNPM_OFFLINE: '0'
+      CI: 'true'
+    steps:
+      - name: Validate permitted immutable builder revision and source ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILDER_REF" =~ ^[0-9a-f]{40}$ ]] || { echo 'Builder ref must be a full commit SHA'; exit 1; }
+          [[ "$SOURCE_REF" == main || "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]] || { echo 'Source ref must be main or full commit SHA'; exit 1; }
+
+      - name: Check out exact builder code
+        uses: actions/checkout@v6
+        with:
+          repository: EndlessFantasia/nzm-bwiki-build
+          ref: ${{ inputs.builder_ref }}
+          path: builder
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Read only public tracked main-site source
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C builder rev-parse HEAD)" = "$BUILDER_REF"
+          git init source-repo
+          git -C source-repo remote add origin "https://github.com/$SOURCE_REPOSITORY.git"
+          git -C source-repo fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          sha="$(git -C source-repo rev-parse FETCH_HEAD)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          artifact="nzm-bwiki-$sha-$BUILDER_REF"
+          pkg="$(git -C source-repo show "$sha:package.json")"
+          manager="$(node -e 'const p=JSON.parse(require("fs").readFileSync(0,"utf8")); const m=/^pnpm@([0-9]+\.[0-9]+\.[0-9]+)(?:\+.*)?$/.exec(p.packageManager||""); if(!m)process.exit(2); console.log(m[1])' <<< "$pkg")"
+          printf 'sha=%s\nartifact=%s\npnpm=%s\n' "$sha" "$artifact" "$manager" >> "$GITHUB_OUTPUT"
+          echo "Resolved public source: $sha; builder: $BUILDER_REF"
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install lockfile-selected pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ steps.source.outputs.pnpm }}
+          run_install: false
+
+      - name: Build complete public-source release and dry-run plan
+        working-directory: builder
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build.mjs --repository "$GITHUB_WORKSPACE/source-repo" --revision "$SOURCE_SHA"
+          npm test
+          npm run test:css
+          node scripts/stage-ci-notices.mjs "$SOURCE_SHA" "$BUILDER_REF"
+          node scripts/verify-ci.mjs "$SOURCE_SHA" --require-notices
+
+      - name: Upload compilation and dry-run artifact (no publication)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.source.outputs.artifact }}
+          path: builder/dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+
+
+

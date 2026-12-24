@@ -1,0 +1,27 @@
+name: Build BWIKI locally in Actions
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Public source commit SHA (blank/main follows latest main)
+        default: main
+        required: false
+        type: string
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nzm-bwiki-builder
+  cancel-in-progress: false
+
+jobs:
+  compile:
+    uses: ./.github/workflows/compile.yml
+    with:
+      source_ref: ${{ inputs.source_ref || 'main' }}
+      builder_ref: ${{ github.sha }}
+

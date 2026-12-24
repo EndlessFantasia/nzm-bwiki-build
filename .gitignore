@@ -1,0 +1,38 @@
+# Generated files, cloned upstreams, and local-only preview workspaces
+.cache/
+dist/
+node_modules/
+.next/
+out/
+coverage/
+refs/
+workspace/
+bwiki-workspace/
+.snapshots/
+.meta/
+
+# Local environment, credentials, browser session files and private exports
+.env
+.env.*
+.env*
+cookies
+cookies.*
+cookie
+cookie.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.log
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+*.tmp
+*.bak
+
+# IDE and OS artifacts
+.DS_Store
+Thumbs.db

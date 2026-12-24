@@ -1,0 +1,16 @@
+{
+  "name": "nzm-bwiki-build",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "prepare-source": "node scripts/prepare-source.mjs",
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/preview.mjs",
+    "plan": "node scripts/publish-plan.mjs",
+    "test": "node scripts/test-arithmetic.mjs && node scripts/test-filing.mjs",
+    "test:css": "node scripts/test-css-scope.mjs",
+    "test:preview": "node scripts/preview-smoke.mjs"
+  }
+}
