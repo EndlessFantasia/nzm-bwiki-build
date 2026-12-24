@@ -15,6 +15,7 @@ export function IcpFilingNotice() {
   const filing = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const [logoFailed, setLogoFailed] = useState(false);
   const staticSlot = useRef<HTMLDivElement>(null);
+  const fallbackFooter = useRef<HTMLElement>(null);
   const staticFooter = filing?.kind === "bwiki-preview" && typeof document !== "undefined"
     ? document.querySelector<HTMLElement>("[data-bwiki-static-filing]")
     : null;
@@ -32,12 +33,46 @@ export function IcpFilingNotice() {
       if (parking?.isConnected) parking.appendChild(staticFooter);
     };
   }, [staticFooter]);
+  // Keep the footer at the original source bottom-2 position. Only reserve
+  // space if the last visible Home card would actually intersect it. Offset
+  // geometry deliberately ignores the source entrance animations.
+  useLayoutEffect(() => {
+    if (filing?.kind !== "bwiki-preview") return;
+    const footer = staticFooter ?? fallbackFooter.current;
+    const shell = footer?.closest<HTMLElement>(".home-shell");
+    if (!footer || !shell) return;
+    const previousPadding = shell.style.paddingBottom;
+    let reserved = 0;
+    const fit = () => {
+      const last = Array.from(shell.querySelectorAll<HTMLElement>(".home-community,.home-shortcuts"))
+        .filter(element => element.offsetHeight > 0).at(-1);
+      if (!last) return;
+      // Padding by twice the required clearance moves a centered flex group
+      // only by the necessary amount. Reset the baseline on each resize.
+      shell.style.paddingBottom = previousPadding;
+      const clearance = footer.offsetTop - last.offsetTop - last.offsetHeight;
+      reserved = Math.max(0, Math.ceil((4 - clearance) * 2));
+      if (reserved) shell.style.paddingBottom = `${reserved}px`;
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(shell);
+    observer.observe(footer);
+    for (const element of shell.querySelectorAll(".home-community,.home-shortcuts")) observer.observe(element);
+    window.addEventListener("resize", fit);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", fit);
+      shell.style.paddingBottom = previousPadding;
+    };
+  }, [staticFooter, filing?.kind]);
   if (!filing) return null;
 
   if (filing.kind === "bwiki-preview") {
     if (staticFooter) return <div ref={staticSlot} data-bwiki-filing-slot="" style={{ display: "contents" }} />;
     return (
       <footer
+        ref={fallbackFooter}
         data-bwiki-preview-filing=""
         className={bwikiFilingLayout.footer}
         style={{ width: bwikiFilingLayout.width }}

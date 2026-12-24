@@ -17,7 +17,7 @@ const bwikiFiling = Object.freeze({
 // server-rendered, preloaded footer. Tailwind discovers these class strings
 // through the clean source @source "../lib" input.
 export const bwikiFilingLayout = Object.freeze({
-  footer: "mt-2 flex shrink-0 flex-col items-center gap-y-1 text-center text-[11px] leading-tight text-zinc-500 [--bwiki-filing-clearance:2rem] sm:mt-3 sm:text-xs lg:[--bwiki-filing-clearance:6rem]",
+  footer: "absolute bottom-2 left-1/2 flex -translate-x-1/2 flex-col items-center gap-y-0.5 text-center text-[11px] leading-[12px] text-zinc-500 [--bwiki-filing-clearance:2rem] lg:[--bwiki-filing-clearance:6rem]",
   width: "min(calc(100dvw - var(--site-sidebar-width, 0px) - var(--bwiki-filing-clearance, 2rem)), 75rem)",
   companyRow: "flex w-fit max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-0.5 sm:gap-x-3",
   logo: "inline-flex shrink-0 items-center opacity-60 transition-opacity hover:opacity-100",

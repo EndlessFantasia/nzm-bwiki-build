@@ -14,8 +14,9 @@ function renderStaticFiling(){
  if(filing?.kind!=="bwiki-preview")throw Error("Expected local BWIKI filing");
  return `<style>
  .nzm-native-shell:has([data-bwiki-filing-parking]){position:relative}
- [data-bwiki-filing-parking]{position:absolute;left:var(--nzm-host-sidebar-width,0px);right:0;bottom:10px;display:flex;justify-content:center;pointer-events:none;--site-sidebar-width:var(--nzm-host-sidebar-width,0px)}
- [data-bwiki-static-filing]{box-sizing:border-box;display:flex;flex-shrink:0;flex-direction:column;align-items:center;row-gap:4px;margin-top:8px;text-align:center;font:11px/1.25 Arial,Helvetica,sans-serif;color:var(--color-zinc-500,oklch(.552 .016 285.938));opacity:1;animation:none;--bwiki-filing-clearance:2rem;pointer-events:auto}
+ [data-bwiki-filing-parking]{position:absolute;left:var(--nzm-host-sidebar-width,0px);right:0;bottom:8px;display:flex;justify-content:center;pointer-events:none;--site-sidebar-width:var(--nzm-host-sidebar-width,0px)}
+ [data-bwiki-static-filing]{box-sizing:border-box;display:flex;position:absolute;bottom:8px;left:50%;translate:-50% 0;flex-direction:column;align-items:center;row-gap:2px;margin:0;text-align:center;font:11px/12px Arial,Helvetica,sans-serif;color:var(--color-zinc-500,oklch(.552 .016 285.938));opacity:1;animation:none;--bwiki-filing-clearance:2rem;pointer-events:auto}
+ [data-bwiki-filing-parking]>[data-bwiki-static-filing]{position:static;translate:none}
  [data-bwiki-static-filing] [data-bwiki-company-row]{display:flex;width:fit-content;max-width:100%;flex-wrap:wrap;align-items:center;justify-content:center;column-gap:8px;row-gap:2px}
  [data-bwiki-static-filing] [data-bwiki-company]{min-width:0;flex:1 1 12rem}
  [data-bwiki-static-filing] [data-bwiki-registration-row]{display:flex;max-width:100%;flex-wrap:wrap;align-items:center;justify-content:center;column-gap:12px;row-gap:2px}
@@ -28,8 +29,8 @@ function renderStaticFiling(){
  [data-bwiki-static-filing] [data-bwiki-logo] img{display:block;width:auto;height:12px}
  [data-bwiki-static-filing] [data-bwiki-logo-fallback]{font-size:9px;line-height:12px}
  [data-bwiki-static-filing] [hidden]{display:none!important}
- @media(min-width:640px){[data-bwiki-static-filing]{margin-top:12px;font-size:12px}[data-bwiki-static-filing] [data-bwiki-company-row]{column-gap:12px}}
- @media(min-width:1024px){[data-bwiki-static-filing]{--bwiki-filing-clearance:6rem}[data-bwiki-filing-parking]{bottom:0}}
+ @media(min-width:640px){[data-bwiki-static-filing] [data-bwiki-company-row]{column-gap:12px}}
+ @media(min-width:1024px){[data-bwiki-static-filing]{--bwiki-filing-clearance:6rem}}
  @media(min-width:1280px){[data-bwiki-filing-parking]{padding-right:64px}}
  @media(min-width:1536px){[data-bwiki-filing-parking]{padding-right:112px}}
  </style><div data-bwiki-filing-parking><footer data-bwiki-preview-filing="" data-bwiki-static-filing="" class="${esc(c.footer)}" style="width:${esc(c.width)}">
