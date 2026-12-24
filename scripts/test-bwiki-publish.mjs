@@ -40,6 +40,12 @@ assert.equal(records.filter(r=>r.status==='verified').length,0);
 api.readPages=async titles=>Promise.all(titles.map(title=>api.readPage(title)));
 const resumed=await publish({api,publication:pub,mode:'stage',checkpoint,log:()=>{}});
 assert.equal(resumed.edited,0);assert.equal(resumed.unchanged,5);assert.equal(events.length,5);
+remote.clear();events.length=0;records.length=0;
+const imported=[];
+api.importPages=async ({pages})=>{for(const p of pages){assert.equal(p.title,'Weapons');assert(!remote.has(p.title));const revId=++rev;remote.set(p.title,{exists:true,text:p.text,contentModel:p.contentModel,revId});imported.push(p.title);}return pages.map(p=>({title:p.title,status:'verified',revId:remote.get(p.title).revId}));};
+const bulk=await publish({api,publication:pub,mode:'stage',checkpoint,bulkImport:true,log:()=>{}});
+assert.equal(bulk.edited,5);assert.deepEqual(imported,['Weapons']);assert.equal(events.length,4);
+await assert.rejects(publish({api,publication:pub,mode:'activate',checkpoint,bulkImport:true,log:()=>{}}),/only for production stage/);
 const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'nzm-bwiki-publisher-test-'));
 try{
  await fs.mkdir(path.join(tmp,'workspace'));

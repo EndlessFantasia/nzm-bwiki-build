@@ -1,3 +1,4 @@
+import {buildImportXml} from './bwiki-import-xml.mjs';
 import crypto from 'node:crypto';
 
 const DEFAULT_API='https://wiki.biligame.com/nzwl/api.php';
@@ -79,7 +80,7 @@ export class BwikiApiClient {
       else this.#cookies.set(key,value);
     }
   }
-  async #request(params,{write=false,form=null,login=false}={}){
+  async #request(params,{write=false,form=null,login=false,noRetry=false}={}){
     const action=String(params.action);
     if(write)this.#gate();
     else if(!READ_METHODS.has(action))throw new Error('Read-only BWIKI API operation refused');
@@ -117,7 +118,7 @@ export class BwikiApiClient {
       if(!data||typeof data!=='object')throw new BwikiApiError('invalid-response',{uncertain:write});
       if(data.error){
         const code=safeCode(data.error.code);
-        if(SAFE_RETRY_CODES.has(code)&&attempts<this.#retryCount){await this.#sleep(this.#retryDelay(attempts++,response));continue;}
+        if(!noRetry&&SAFE_RETRY_CODES.has(code)&&attempts<this.#retryCount){await this.#sleep(this.#retryDelay(attempts++,response));continue;}
         throw new BwikiApiError(code);
       }
       return data;
@@ -193,7 +194,7 @@ export class BwikiApiClient {
         if(page.missing){output.push({title:page.title,exists:false,startTimestamp:current,revId:null,timestamp:null,text:null,contentModel:null});continue;}
         const rev=page.revisions?.[0],slot=rev?.slots?.main,text=slot?.content??rev?.content;
         if(!rev||!Number.isSafeInteger(rev.revid)||rev.revid<=0||!validTime(rev.timestamp)||typeof text!=='string')throw new BwikiApiError('missing-page-revision');
-        output.push({title:page.title,exists:true,startTimestamp:current,revId:rev.revid,timestamp:rev.timestamp,text,contentModel:slot?.contentmodel??rev?.contentmodel??page.contentmodel??null});
+        output.push({title:page.title,exists:true,startTimestamp:current,revId:rev.revid,parentId:Number.isSafeInteger(rev.parentid)?rev.parentid:null,timestamp:rev.timestamp,text,contentModel:slot?.contentmodel??rev?.contentmodel??page.contentmodel??null});
       }
       if(canonicalSeen.size!==byTitle.size)throw new BwikiApiError('unexpected-page-read');
     };
@@ -230,6 +231,34 @@ export class BwikiApiClient {
     const after=await this.readPage(title);
     if(after.title!==title||after.revId!==revId||after.text!==text||(contentModel&&after.contentModel!==contentModel))throw new BwikiApiError('post-edit-verification-failed',{uncertain:true});
     return {status:'edited',revId,title};
+  }
+  async importPages({pages,summary,probe=false}){
+    await this.#ready('import');await this.#ready('importupload');await this.#ready('createpage');summaryText(summary);
+    const author=this.#identity.name;
+    // Validate local input before querying, then generate a current timestamp
+    // immediately after the final live all-missing preflight.
+    const now=()=>new Date().toISOString().replace(/\.\d{3}Z$/,'Z');
+    buildImportXml(pages,{author,summary,timestamp:now(),probe});
+    const live=await this.readPages(pages.map(p=>p.title));
+    if(live.some((p,i)=>p.title!==pages[i].title||p.exists))throw new BwikiApiError('import-title-conflict');
+    const timestamp=live[0].startTimestamp;
+    const xml=buildImportXml(pages,{author,summary,timestamp,probe});
+    const form=new FormData();form.append('xml',new Blob([xml],{type:'application/xml'}),'nzm-wiki-release.xml');
+    // Import has no createonly or per-page CAS. Explicitly authorised only for
+    // missing thin routes in a controlled first publication. No retries of
+    // this multi-page operation, including badtoken or maxlag.
+    let receipt;
+    try{receipt=await this.#request({action:'import',summary,interwikiprefix:'nzm-wiki',assignknownusers:'1',token:this.#csrf},{write:true,form,noRetry:true});}
+    catch(error){throw new BwikiApiError(error instanceof BwikiApiError?error.code:'import-response-unknown',{uncertain:true});}
+    const results=receipt.import;
+    if(!Array.isArray(results)||results.length!==pages.length||new Set(results.map(r=>r.title)).size!==pages.length||results.some(r=>r.ns!==0||r.revisions!==1||!pages.some(p=>p.title===r.title)))throw new BwikiApiError('import-receipt-unverified',{uncertain:true});
+    let after;
+    try{after=await this.readPages(pages.map(p=>p.title));}
+    catch(error){throw new BwikiApiError(error instanceof BwikiApiError?error.code:'import-post-read-failure',{uncertain:true});}
+    return after.map((r,i)=>{
+      const p=pages[i];if(!r.exists||r.title!==p.title||r.text!==p.text||r.contentModel!==p.contentModel||r.parentId!==0||r.timestamp!==timestamp||!Number.isSafeInteger(r.revId)||r.revId<1)throw new BwikiApiError('import-readback-unverified',{uncertain:true});
+      return {status:'verified',title:r.title,revId:r.revId};
+    });
   }
   async readFile(filename){
     safeFilename(filename);

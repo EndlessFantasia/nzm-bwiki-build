@@ -1,0 +1,19 @@
+import crypto from 'node:crypto';
+const MAX_BYTES=1024*1024;
+const route=/^[A-Z][a-z0-9-]*(?:\/[^\x00-\x1f\x7f%#<>\[\]{}|\\:]+)*$/u;
+const marker='<!-- NZM-BWIKI managed component route; source https://nzm-wiki.com/ -->\n';
+const x=s=>{if(typeof s!=='string'||/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/u.test(s))throw Error('Invalid XML text');return s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&apos;');};
+export function buildImportXml(pages,{author,summary,timestamp,probe=false}){
+ if(!Array.isArray(pages)||pages.length<1||pages.length>20||!/^\d+$/.test(author)||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(timestamp))throw Error('Invalid XML import inputs');
+ const seen=new Set();
+ const body=pages.map(({title,text,contentModel},i)=>{
+  if(contentModel!=='wikitext'||typeof text!=='string'||Buffer.byteLength(text)>2048||typeof title!=='string'||Buffer.byteLength(title)>255||title.split('/').some(s=>!s||s==='.'||s==='..')||(!probe&&!route.test(title))||(!probe&&!text.startsWith(marker))||(probe&&!/^NZM-Sandbox\/ImportProbe-[a-f0-9]{32}\/[AB]$/.test(title))||title.startsWith('NZM-Sandbox/')!==probe)throw Error('Import limited to new managed ordinary route/probe pages');
+  const key=title.replaceAll('_',' ').replace(/\s+/g,' ').toLowerCase();if(seen.has(key))throw Error('Duplicate imported title');seen.add(key);
+  // Import XML IDs are source-local ephemeral numbers, not target IDs. One
+  // generated current revision only; the real publishing account is attributed.
+  const bytes=Buffer.byteLength(text),sha1=BigInt('0x'+crypto.createHash('sha1').update(text).digest('hex')).toString(36).padStart(31,'0');
+  return '<page><title>'+x(title)+'</title><ns>0</ns><id>'+(i+1)+'</id><revision><id>'+(i+1)+'</id><timestamp>'+timestamp+'</timestamp><contributor><username>'+x(author)+'</username></contributor><comment>'+x(summary)+'</comment><model>wikitext</model><format>text/x-wiki</format><text xml:space="preserve" bytes="'+bytes+'">'+x(text)+'</text><sha1>'+sha1+'</sha1></revision></page>';
+ }).join('\n');
+ const xml='<?xml version="1.0" encoding="UTF-8"?>\n<mediawiki xmlns="http://www.mediawiki.org/xml/export-0.10/" version="0.10" xml:lang="zh">\n<siteinfo><sitename>NZM Wiki generated release</sitename><dbname>nzm_wiki_build</dbname><base>https://nzm-wiki.com/</base><generator>NZM Wiki Build</generator><case>first-letter</case><namespaces><namespace key="0" case="first-letter" /></namespaces></siteinfo>\n'+body+'\n</mediawiki>';
+ if(Buffer.byteLength(xml)>MAX_BYTES)throw Error('XML import exceeds 1 MiB');return xml;
+}

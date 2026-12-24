@@ -97,10 +97,11 @@ async function newCheckpoint(directory,mode,version){
  }
  return {record,backup};
 }
-export async function publish({api,publication,mode,previous,approvals,checkpoint,batchSize=MAX_BATCH,maxBatches=Infinity,log=console.log}){
+export async function publish({api,publication,mode,previous,approvals,checkpoint,batchSize=MAX_BATCH,maxBatches=Infinity,bulkImport=false,log=console.log}){
  check(Number.isSafeInteger(batchSize)&&batchSize>=1&&batchSize<=MAX_BATCH,'Invalid batch size');
  check(maxBatches===Infinity||Number.isSafeInteger(maxBatches)&&maxBatches>=1,'Invalid batch count');
  const {plan,ops}=publication,prior=priorIndex(previous),approved=approvedIndex(approvals);
+ check(!bulkImport||(mode==='stage'&&!plan.sandbox),'Bulk XML import only for production stage routes');
  const identity=await api.authenticate();check(identity.name===EXPECTED_USER,'Wrong BWIKI account');
  for(const right of ['edit','createpage','editinterface','editwidgets'])check(identity.rights.includes(right),'Missing required permission: '+right);
  if(identity.rateMetadata)log('Verified rate metadata: '+JSON.stringify(identity.rateMetadata));
@@ -145,7 +146,27 @@ export async function publish({api,publication,mode,previous,approvals,checkpoin
    }
    pending=[];pendingBytes=0;
   }
-  for(const {op,live,decision} of prepared){
+  for(let i=0;i<prepared.length;i++){
+   const {op,live,decision}=prepared[i];
+   if(bulkImport&&decision==='create'&&op.phase==='stage-routes'){
+    await verifyPending();
+    const group=[op];
+    // Contiguous live-missing route stubs, at most outer batch size (20),
+    // never resource/interface/activation or existing pages.
+    while(i+1<prepared.length&&group.length<20&&prepared[i+1].decision==='create'&&prepared[i+1].op.phase==='stage-routes'){group.push(prepared[++i].op);}
+    for(const item of group)await checkpoint.record({title:item.title,status:'import-pending',sha256:item.sha256,baselineRevId:null});
+    try{
+     const results=await api.importPages({pages:group.map(({title,text,contentModel})=>({title,text,contentModel})),summary:'NZM Wiki initial managed routes '+plan.version});
+     check(results.length===group.length&&results.every((r,index)=>r.status==='verified'&&r.title===group[index].title&&Number.isSafeInteger(r.revId)&&r.revId>0),'Import verification result invalid');
+     for(let j=0;j<group.length;j++){const item=group[j],r=results[j];edited++;await checkpoint.record({title:item.title,status:'verified-import',revId:r.revId,sha256:item.sha256});log('verified-import: '+item.title+' rev '+r.revId);}
+    }catch(error){
+     for(const item of group)await checkpoint.record({title:item.title,status:'import-failed',code:error instanceof BwikiApiError?error.code:'publication-error',uncertain:error instanceof BwikiApiError&&error.uncertain});
+     // Do not switch to individual edits on an ambiguous response. A later
+     // explicit standard run may use the normal exact live baselines.
+     throw error;
+    }
+    continue;
+   }
    if(decision==='unchanged'){unchanged++;await checkpoint.record({title:op.title,status:'unchanged',revId:live.revId,sha256:op.sha256});continue;}
    // Before the sixth committed edit (or large payload), read back all
    // acknowledged edits in one bounded GET; each POST still uses live CAS.
@@ -181,7 +202,7 @@ export async function publish({api,publication,mode,previous,approvals,checkpoin
  return {complete,edited,unchanged,batches};
 }
 function cliArgs(args){
- const fields={};for(let i=0;i<args.length;i+=2){const key=args[i],value=args[i+1];check(['--mode','--plan','--previous-plan','--approved-replacements','--checkpoint','--batch-size','--max-batches'].includes(key)&&value&&!Object.hasOwn(fields,key),'Invalid publication argument');fields[key]=value;}return fields;
+ const fields={};for(let i=0;i<args.length;){const key=args[i++];check(!Object.hasOwn(fields,key),'Duplicate publication argument');if(key==='--bulk-import'){fields[key]=true;continue;}const value=args[i++];check(['--mode','--plan','--previous-plan','--approved-replacements','--checkpoint','--batch-size','--max-batches'].includes(key)&&value,'Invalid publication argument');fields[key]=value;}return fields;
 }
 async function main(){
  const env=process.env;check(env.GITHUB_ACTIONS==='true'&&env.CI==='true'&&env.GITHUB_REF==='refs/heads/main'&&env.BWIKI_PROTECTED_DEPLOY==='1','Protected main deployment only');
@@ -212,7 +233,7 @@ async function main(){
  check(mode!=='sandbox'||!approvals,'Sandbox cannot replace homepage or Sidebar');
  const checkpoint=await newCheckpoint(resolveCache(args['--checkpoint']||path.join(path.dirname(planFile),'publisher')),mode,publication.plan.version);
  const api=new BwikiApiClient({cookie:'SESSDATA='+env.BWIKI_SESSDATA,expectedUser:EXPECTED_USER,allowWrite:true,minIntervalMs:1800,maxPageBytes:MAX_PAGE});
- const result=await publish({api,publication,mode,previous,approvals,checkpoint,batchSize:args['--batch-size']?Number(args['--batch-size']):MAX_BATCH,maxBatches:args['--max-batches']?Number(args['--max-batches']):Infinity});
+ const result=await publish({api,publication,mode,previous,approvals,checkpoint,batchSize:args['--batch-size']?Number(args['--batch-size']):MAX_BATCH,maxBatches:args['--max-batches']?Number(args['--max-batches']):Infinity,bulkImport:args['--bulk-import']===true});
  console.log(JSON.stringify(result));if(!result.complete)process.exitCode=2;
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(error=>{console.error(error instanceof Error?error.message:'BWIKI publication failed');process.exitCode=1;});
