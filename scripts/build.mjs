@@ -89,7 +89,12 @@ const serverPlugin={name:'nzm-server-client-boundaries',setup(build){
   });
   build.onLoad({filter:/\.[jt]sx?$/},({path:file})=>{
     if(!file.startsWith(sourceDir+path.sep)||file.includes(`${path.sep}node_modules${path.sep}`))return;
-    const code=fs.readFileSync(file,'utf8');if(!/^\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*["']use client["']\s*;?/.test(code))return;
+    const code=fs.readFileSync(file,'utf8');
+    if(relId(file)==='app/page.tsx'){
+      const replaced=code.replace(/\{\s*href:\s*"\/records"\s*,\s*icon:\s*"\/icons\/home\/records\.png"\s*,\s*title:\s*"战绩面板"\s*,?\s*\}/,'{\n    href: "/builds",\n    icon: "/icons/home/builds.png",\n    title: "攻略搭配",\n  }');
+      if(replaced!==code)return {contents:replaced,loader:'tsx',resolveDir:path.dirname(file)};
+    }
+    if(!/^\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*["']use client["']\s*;?/.test(code))return;
     const names=moduleExports(file,code);if(!names)return;
     return {contents:stub(relId(file),names),loader:'js',resolveDir:path.dirname(file)};
   });
@@ -106,6 +111,7 @@ const pages=walk(path.join(sourceDir,'app')).map(file=>{
 const exclusions=[];
 const eligible=pages.filter(p=>{
   if(p.pattern==='/desktop/settings'){exclusions.push({...p,reason:'Tauri desktop-only settings, not BWIKI web content'});return false;}
+  if(p.pattern==='/records'||p.pattern.startsWith('/records/')){exclusions.push({...p,reason:'Records panel disabled on BWIKI'});return false;}
   if(onlyRoute&&p.pattern!==onlyRoute&&!p.pattern.startsWith(onlyRoute+'/'))return false;
   return true;
 });
@@ -223,6 +229,10 @@ const browserPlugin={name:'nzm-browser-platform-adapters',setup(build){
     if(!file.startsWith(sourceDir+path.sep)||file.includes(`${path.sep}node_modules${path.sep}`))return;
     let code=fs.readFileSync(file,'utf8');let changed=false;const id=relId(file);
     const adaptedJson=adaptDerivedJsonConsumer(id,code);if(adaptedJson!==null){code=adaptedJson;changed=true;}
+    if(id==='components/SearchPalette.tsx'){
+      const stripped=code.replace(/^\s*\{[^\n]*path:\s*["']\/records["'][^\n]*\}\s*,?\r?\n/m,'');
+      if(stripped!==code){code=stripped;changed=true;}
+    }
     if(id==='components/IcpFilingNotice.tsx') {code=fs.readFileSync(path.join(root,'patches/source/IcpFilingNotice.tsx'),'utf8');changed=true;}
     if(id==='components/HoverPreviewPanel.tsx') {code=code.replace('document.body,','document.querySelector("[data-nzm-portal]") ?? document.body,');changed=true;}
     if(id==='components/season-talents/TalentPassiveSelector.tsx') {code=code.replace('</dialog>, document.body);','</dialog>, document.querySelector("[data-nzm-portal]") ?? document.body);');changed=true;}
@@ -245,7 +255,12 @@ const browserBuild=await esbuild.build({entryPoints:{runtime:path.join(runtimeDi
 const navOut=path.join(temp,'navigation.mjs');
 await esbuild.build({entryPoints:[path.join(sourceDir,'lib/site-navigation.ts')],outfile:navOut,bundle:true,format:'esm',platform:'node',target:'node24',absWorkingDir:sourceDir,tsconfig:path.join(sourceDir,'tsconfig.json'),logLevel:'warning'});
 const nav=await import(pathToFileURL(navOut).href+'?t='+Date.now());
-const navigation={featured:nav.SITE_NAV_FEATURED_ITEMS,sections:nav.SITE_NAV_SECTIONS,footer:nav.SITE_NAV_FOOTER_ITEM};
+const filterNavItems=items=>(items||[]).filter(item=>item?.id!=='records'&&item?.href!=='/records');
+const navigation={
+  featured:filterNavItems(nav.SITE_NAV_FEATURED_ITEMS),
+  sections:(nav.SITE_NAV_SECTIONS||[]).map(s=>({...s,items:filterNavItems(s.items)})).filter(s=>s.items.length>0),
+  footer:nav.SITE_NAV_FOOTER_ITEM
+};
 for(const route of routes){
   let pathname=route.path;try{pathname=decodeURI(pathname)}catch{}
   route.navigation=nav.resolveSiteNavigation({pathname,hash:''})??(route.path==='/damage'?{activeItemId:'damage',sectionLabel:'工具',itemLabel:'伤害计算器'}:null);

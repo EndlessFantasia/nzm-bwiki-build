@@ -19,6 +19,17 @@ export function stagePublic(sourceDir,outDir){
     count++;bytes+=fs.statSync(from).size;
   }}
   walk(base,target);
+  const searchFile=path.join(target,'search-index.json');
+  if(fs.existsSync(searchFile)){
+    const raw=JSON.parse(fs.readFileSync(searchFile,'utf8'));
+    if(Array.isArray(raw)){
+      const filtered=raw.filter(item=>item?.path!=='/records'&&item?.url!=='/records');
+      if(filtered.length!==raw.length){
+        fs.unlinkSync(searchFile);
+        fs.writeFileSync(searchFile,JSON.stringify(filtered));
+      }
+    }
+  }
   const derived={};for(const name of ['search-index.json','weapon-stats.json']){
     const file=path.join(target,name);if(!fs.existsSync(file))throw Error(`Missing derived public data ${name}`);
     derived[name]=crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
