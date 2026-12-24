@@ -132,13 +132,6 @@
             { id: 'builds', path: '/builds', title: 'Builds', label: '搭配攻略' },
             { id: 'posts', path: '/posts', title: 'Posts', label: '攻略文章' }
           ]
-        },
-        {
-          id: 'tools',
-          label: '工具',
-          items: [
-            { id: 'records', path: '/records', title: 'Records', label: '战绩面板' }
-          ]
         }
       ],
       footer: [

@@ -1,4 +1,7 @@
-/* Browser-only classic bootstrap for the approved nzwl Widget mount. */
+/* Browser-only classic bootstrap for the approved nzwl Widget mount.
+ * Includes immutable Cache API caching, 2-min sessionStorage pointer caching,
+ * single-fetch CSS/ESM loading, and controlled backoff retries for EdgeOne HTTP 514/503.
+ */
 (function () {
   'use strict';
   const WIKI = 'https://wiki.biligame.com';
@@ -6,15 +9,24 @@
   const MAIN = 'https://nzm-wiki.com';
   const MIRROR = 'https://endlessfantasia.github.io/nzm-wiki';
   const MIME = { json: 'application/json', txt: 'text/plain', js: 'text/javascript', css: 'text/css' };
+  const CACHE_NAME = 'nzm-bwiki-immutable-v1';
+  const POINTER_KEY = 'nzm_bwiki_active_release_v1';
+  const POINTER_TTL_MS = 120000;
+  const RETRY_STATUS = new Set([429, 500, 502, 503, 504, 514]);
   const marker = '[data-nzm-root][data-nzm-route]';
   if (typeof window === 'undefined' || location.origin !== WIKI || !location.pathname.startsWith('/nzwl/')) return;
   if (window.__NZM_BWIKI_BOOTSTRAP__) return;
   window.__NZM_BWIKI_BOOTSTRAP__ = true;
 
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
   function rawTitle(title, kind, cacheVersion) {
     const query = new URLSearchParams({ title, action: 'raw', ctype: MIME[kind] });
     if (cacheVersion) query.set('v', cacheVersion);
     return new URL(PATH + '?' + query, WIKI);
+  }
+  function isImmutableTitle(title) {
+    return /^MediaWiki:NZM\/(?:release|resource)\//.test(title);
   }
   function permittedRaw(value, kind) {
     const url = new URL(value, WIKI);
@@ -31,13 +43,40 @@
     }
     return url;
   }
+  async function openCache() {
+    try { return typeof caches !== 'undefined' ? await caches.open(CACHE_NAME) : null; } catch { return null; }
+  }
   async function checkedFetch(url, kind, init) {
     const requested = permittedRaw(url, kind);
-    const response = await fetch(requested, { credentials: 'omit', redirect: 'error', ...init });
-    const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const valid = kind === 'js' ? ['text/javascript', 'application/javascript'].includes(type) : kind === 'txt' ? ['text/plain', 'text/x-wiki'].includes(type) : type === MIME[kind];
-    if (!response.ok || !valid) throw new Error(`NZM ${kind} response ${response.status} (${type || 'no MIME'})`);
-    return response;
+    const title = requested.searchParams.get('title') || '';
+    const immutable = isImmutableTitle(title);
+    const cache = immutable ? await openCache() : null;
+    if (cache) {
+      try {
+        const hit = await cache.match(requested.href);
+        if (hit && hit.ok) return hit;
+      } catch {}
+    }
+    const delays = [450, 1000, 1800];
+    let lastError;
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        const response = await fetch(requested, { credentials: 'omit', redirect: 'error', ...init });
+        const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        const valid = kind === 'js' ? ['text/javascript', 'application/javascript'].includes(type) : kind === 'txt' ? ['text/plain', 'text/x-wiki'].includes(type) : type === MIME[kind];
+        if (response.ok && valid) {
+          if (cache) { try { await cache.put(requested.href, response.clone()); } catch {} }
+          return response;
+        }
+        lastError = new Error(`NZM ${kind} response ${response.status} (${type || 'no MIME'})`);
+        if (!RETRY_STATUS.has(response.status) || attempt === delays.length) throw lastError;
+      } catch (err) {
+        lastError = err;
+        if (attempt === delays.length) throw lastError;
+      }
+      await sleep(delays[attempt]);
+    }
+    throw lastError;
   }
   function dataUrl(value) {
     const url = new URL(value, WIKI);
@@ -53,16 +92,31 @@
       const checked = dataUrl(value);
       const kind = (new URL(checked).searchParams.get('title') || '').endsWith('.txt') ? 'txt' : 'json';
       const response = await checkedFetch(checked, kind, init);
-      return kind === 'txt' ? {chunk:await response.text()} : response.json();
+      return kind === 'txt' ? { chunk: await response.text() } : response.json();
     };
     if (parts) {
-      const values = await Promise.all(dataParts(parts).map(get));
+      const values = [];
+      for (const part of dataParts(parts)) values.push(await get(part));
       if (values.length === 1 && !envelope(values[0])) return values[0];
       if (!values.every(envelope)) throw new Error('Invalid NZM payload parts');
       return JSON.parse(values.map(value => value.chunk).join(''));
     }
     const value = await get(url);
     return envelope(value) ? JSON.parse(value.chunk) : value;
+  }
+  function readCachedPointer() {
+    try {
+      const raw = sessionStorage.getItem(POINTER_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.at === 'number' && Date.now() - parsed.at < POINTER_TTL_MS && parsed.pointer?.release && parsed.pointer?.manifest) {
+        return parsed.pointer;
+      }
+    } catch {}
+    return null;
+  }
+  function writeCachedPointer(pointer) {
+    try { sessionStorage.setItem(POINTER_KEY, JSON.stringify({ at: Date.now(), pointer })); } catch {}
   }
   function validateRelease(manifest, expected) {
     if (manifest?.protocol !== 1 || !/^[a-f0-9]{40}$/i.test(manifest.commit || '') ||
@@ -94,17 +148,15 @@
   }
   async function loadRelease(root) {
     let expected = root.dataset.nzmVersion || '';
-    // BWIKI Widget parameters may receive an additional entity-escaping pass.
-    // Decode only the separator in this DOM attribute; permittedRaw still
-    // enforces the exact same-origin title/action/ctype allowlist.
     let manifestUrl = root.dataset.nzmManifest?.replace(/&amp;/g, '&');
     let manifestParts = root.dataset.nzmManifestParts ? JSON.parse(root.dataset.nzmManifestParts) : undefined;
     if (!manifestUrl) {
-      // The target CDN caches unversioned raw URLs for an hour, even after
-      // an edit. A stable 30s bucket keeps the mutable pointer fresh while
-      // all content-addressed release resources retain normal cache keys.
-      const pointer = await json(rawTitle('MediaWiki:NZM/ActiveRelease.json', 'json', String(Math.floor(Date.now() / 30000))), { cache: 'no-cache' });
-      if (typeof pointer?.release !== 'string' || typeof pointer?.manifest !== 'string') throw new Error('Invalid active release');
+      let pointer = readCachedPointer();
+      if (!pointer) {
+        pointer = await json(rawTitle('MediaWiki:NZM/ActiveRelease.json', 'json', String(Math.floor(Date.now() / 30000))), { cache: 'no-cache' });
+        if (typeof pointer?.release !== 'string' || typeof pointer?.manifest !== 'string') throw new Error('Invalid active release');
+        writeCachedPointer(pointer);
+      }
       if (expected && expected !== pointer.release) throw new Error('Active release mismatch');
       expected = pointer.release;
       manifestUrl = pointer.manifest;
@@ -146,24 +198,36 @@
       img.src = MIRROR + '/' + failed.slice(prefix.length);
     }, true);
   }
-  async function style(url) {
-    // A preflight catches HTML/error pages even when a deployment server is misconfigured.
-    await checkedFetch(url, 'css');
-    await new Promise((resolve, reject) => {
-      const link = document.createElement('link');
-      link.rel = 'stylesheet'; link.href = url; link.dataset.nzmReleaseStyle = '';
-      link.addEventListener('load', resolve, { once: true });
-      link.addEventListener('error', () => { link.remove(); reject(new Error('NZM stylesheet failed')); }, { once: true });
-      document.head.append(link);
-    });
+  async function loadStylesheet(url) {
+    const checked = permittedRaw(url, 'css').href;
+    const existing = document.querySelector('style[data-nzm-release-style]');
+    if (existing && existing.dataset.nzmReleaseStyle === checked) return;
+    const text = await (await checkedFetch(checked, 'css')).text();
+    const style = document.createElement('style');
+    style.dataset.nzmReleaseStyle = checked;
+    style.textContent = text;
+    document.head.append(style);
+    if (existing) existing.remove();
+  }
+  async function importRuntime(url) {
+    const checked = permittedRaw(url, 'js').href;
+    const delays = [700, 1500];
+    let lastError;
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try { return await import(checked); } catch (err) {
+        lastError = err;
+        if (attempt === delays.length) throw lastError;
+      }
+      await sleep(delays[attempt]);
+    }
+    throw lastError;
   }
   function fail(roots, error) {
     console.error('[NZM BWIKI loader]', error);
     for (const el of roots) {
       el.dataset.nzmFailed = '1';
-      // Retain the native fallback link and any text authored by editors.
       const message = document.createElement('p');
-      message.textContent = 'NZM Wiki 组件暂时无法加载。';
+      message.textContent = 'NZM Wiki 组件暂时无法加载，请稍后刷新重试。';
       el.append(message);
     }
   }
@@ -177,11 +241,17 @@
       if (!manifest.routes.some(r => r.path === first.dataset.nzmRoute)) throw new Error('NZM route missing in release');
       const assets = assetConfig(manifest);
       const sandbox = first.dataset.nzmSandbox === '1';
-      window.__NZM_BWIKI__ = { preview: false, route: first.dataset.nzmRoute, manifest, ...assets,
-        wikiBase: '/nzwl/', hrefForRoute: route => nativeUrl(route, sandbox) };
+      window.__NZM_BWIKI__ = {
+        preview: false,
+        route: first.dataset.nzmRoute,
+        manifest,
+        ...assets,
+        wikiBase: '/nzwl/',
+        hrefForRoute: route => nativeUrl(route, sandbox),
+        readJson: (url, parts) => json(url, undefined, parts),
+      };
       roots.forEach(mediaFallback);
-      await Promise.all([style(manifest.style), checkedFetch(manifest.runtime, 'js')]);
-      const module = await import(manifest.runtime);
+      const [, module] = await Promise.all([loadStylesheet(manifest.style), importRuntime(manifest.runtime)]);
       module.mountAll?.();
       roots.forEach(el => { el.dataset.nzmRelease = manifest.version; });
     } catch (error) { fail(roots, error); }

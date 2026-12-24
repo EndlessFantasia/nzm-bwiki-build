@@ -135,7 +135,7 @@ const icons={search:svg('<circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.3
 export function createPreviewHost(manifest,dist){
  const byPath=new Map(manifest.routes.map(route=>[route.path,route]));
  function resolve(href){let u;try{u=new URL(href,"http://local.invalid")}catch{return null}if(u.origin!=="http://local.invalid")return null;let route=byPath.get(u.pathname);if(!route){try{route=byPath.get(decodeURIComponent(u.pathname))}catch{}}if(!route)return null;const q=new URLSearchParams(u.search);q.set("title",route.title);return {route,link:"/view?"+q.toString()+u.hash}}
- const fallbackGroups=[["图鉴",["/weapons","/perks","/enemies"]],["玩法",["/tower-defense","/overlimit","/origin","/lighthouse","/survival"]],["攻略资料",["/multiplier","/season-talents","/builds","/posts"]],["工具",["/records"]]];
+ const fallbackGroups=[["图鉴",["/weapons","/perks","/enemies"]],["玩法",["/tower-defense","/overlimit","/origin","/lighthouse","/survival"]],["攻略资料",["/multiplier","/season-talents","/builds","/posts"]]];
  const item=href=>({id:href.slice(1),href,label:byPath.get(href)?.title??href});
  let nav=manifest.navigation;
  if(!nav)for(const file of ["navigation.json","assets/navigation.json"]){try{const raw=JSON.parse(fs.readFileSync(path.join(dist,file),"utf8"));nav=raw.navigation??raw;if(nav.sections)break}catch{}}

@@ -141,7 +141,7 @@ console.log(`[server] compiling ${eligible.length} actual Next page modules`);
 await esbuild.build({stdin:{contents:entry,resolveDir:sourceDir,sourcefile:'nzm-route-entry.ts',loader:'ts'},outfile:serverOutput,absWorkingDir:sourceDir,bundle:true,format:'esm',platform:'node',target:'node24',packages:'external',jsx:'automatic',tsconfig:path.join(sourceDir,'tsconfig.json'),plugins:[serverPlugin],define:{'process.env.NODE_ENV':'"production"','process.env.NEXT_PUBLIC_BASE_PATH':'""'},banner:{js:'import {createRequire as __nzmCreateRequire} from "node:module"; const require=__nzmCreateRequire(import.meta.url);'},logLevel:'warning'});
 const previousDir=process.cwd();process.chdir(sourceDir);
 const server=await import(pathToFileURL(serverOutput).href+'?t='+Date.now());
-const topTitles={'/':'首页','/weapons':'武器图鉴','/weapons/td':'塔防武器','/perks':'插件图鉴','/bosses':'首领图鉴','/enemies':'敌人图鉴','/enemies/lc':'猎场敌人','/enemies/td':'塔防敌人','/tower-defense':'塔防图鉴','/traps':'陷阱图鉴','/cards':'卡片图鉴','/overlimit':'超限图鉴','/guides':'玩法指南','/posts':'资料与攻略','/builds':'配装指南','/multiplier':'乘区资料','/damage':'伤害计算器','/origin':'源初','/lighthouse':'灯塔','/season-talents':'赛季天赋','/survival':'生存模式','/records':'战绩面板','/preview':'版本前瞻','/s4-5':'S4.5 更新内容','/credits':'关于本站','/studio':'攻略工作室','/desktop/calculator':'独立计算器'};
+const topTitles={'/':'首页','/weapons':'武器图鉴','/weapons/td':'塔防武器','/perks':'插件图鉴','/bosses':'首领图鉴','/enemies':'敌人图鉴','/enemies/lc':'猎场敌人','/enemies/td':'塔防敌人','/tower-defense':'塔防图鉴','/traps':'陷阱图鉴','/cards':'卡片图鉴','/overlimit':'超限图鉴','/guides':'玩法指南','/posts':'资料与攻略','/builds':'配装指南','/multiplier':'乘区资料','/damage':'伤害计算器','/origin':'源初','/lighthouse':'灯塔','/season-talents':'赛季天赋','/survival':'生存模式','/preview':'版本前瞻','/s4-5':'S4.5 更新内容','/credits':'关于本站','/studio':'攻略工作室','/desktop/calculator':'独立计算器'};
 function nativeTitle(route,metadata){
  if(topTitles[route])return topTitles[route];
  let prefix='';for(const k of Object.keys(topTitles).sort((a,b)=>b.length-a.length))if(k!=='/'&&route.startsWith(k+'/')){prefix=k;break;}
@@ -183,9 +183,38 @@ process.chdir(previousDir);
 if(!routes.length){fs.writeFileSync(path.join(outDir,'build-report.json'),json({source:sha,errors,exclusions}));throw Error('No routes rendered; see build-report.json');}
 
 console.log(`[browser] compiling ${references.size} referenced actual source modules`);
+function registryGroup(id){
+  if(id==='app/studio/Studio.tsx'||id.startsWith('app/studio/'))return 'studio';
+  if(id.startsWith('components/season-talents/')||id==='app/(pages)/guides/client.tsx')return 'talents';
+  if(id.startsWith('components/build-guides/'))return 'builds';
+  if(id==='components/HuntingGrowthChart.tsx'||id==='components/WeaponAttenuationChart.tsx')return 'charts';
+  return 'core';
+}
+const resolveRegistryTarget=id=>runtimeAliases[id]?path.join(runtimeDir,runtimeAliases[id]):absoluteModule(id);
+const groupedRefs=new Map();
+for(const id of [...references.keys()].sort()){
+  const g=registryGroup(id);
+  if(!groupedRefs.has(g))groupedRefs.set(g,[]);
+  groupedRefs.get(g).push(id);
+}
 const browserPlugin={name:'nzm-browser-platform-adapters',setup(build){
   build.onResolve({filter:/^nzm:registry$/},()=>({path:'registry',namespace:'nzm-registry'}));
-  build.onLoad({filter:/.*/,namespace:'nzm-registry'},()=>({contents:'export default {'+[...references.keys()].sort().map(id=>`${json(id)}:()=>import(${json(runtimeAliases[id]?path.join(runtimeDir,runtimeAliases[id]):absoluteModule(id))})`).join(',')+'};',loader:'js',resolveDir:sourceDir}));
+  build.onResolve({filter:/^nzm-group:[a-z0-9-]+$/},({path:p})=>({path:p.slice('nzm-group:'.length),namespace:'nzm-group'}));
+  build.onLoad({filter:/.*/,namespace:'nzm-group'},({path:group})=>{
+    const ids=groupedRefs.get(group)||[];
+    const imports=ids.map((id,i)=>`import * as g${i} from ${json(resolveRegistryTarget(id))};`).join('\n');
+    const exports=ids.map((id,i)=>`${json(id)}:g${i}`).join(',');
+    return {contents:`${imports}\nexport default {${exports}};`,loader:'js',resolveDir:sourceDir};
+  });
+  build.onLoad({filter:/.*/,namespace:'nzm-registry'},()=>{
+    const coreIds=groupedRefs.get('core')||[];
+    const lazyGroups=[...groupedRefs.keys()].filter(g=>g!=='core').sort();
+    const coreImports=coreIds.map((id,i)=>`import * as c${i} from ${json(resolveRegistryTarget(id))};`).join('\n');
+    const groupLoaders=lazyGroups.map(g=>`let p_${g};const l_${g}=()=>(p_${g}??=import(${json('nzm-group:'+g)}));`).join('\n');
+    const coreEntries=coreIds.map((id,i)=>`${json(id)}:()=>Promise.resolve(c${i})`);
+    const lazyEntries=lazyGroups.flatMap(g=>(groupedRefs.get(g)||[]).map(id=>`${json(id)}:()=>l_${g}().then(m=>m.default[${json(id)}])`));
+    return {contents:`${coreImports}\n${groupLoaders}\nexport default {${[...coreEntries,...lazyEntries].join(',')}};`,loader:'js',resolveDir:sourceDir};
+  });
   build.onResolve({filter:/^next\/(link|image|navigation|dynamic)$/},({path:p})=>({path:path.join(runtimeDir,runtimeAliases[p])}));
   build.onResolve({filter:/^@\/lib\/path$/},()=>({path:path.join(runtimeDir,'asset-path.ts')}));
   build.onResolve({filter:/^@\/lib\/icp-filing$/},()=>({path:path.join(runtimeDir,'filing-mode.ts')}));

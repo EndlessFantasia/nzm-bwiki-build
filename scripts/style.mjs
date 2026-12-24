@@ -79,17 +79,27 @@ const globals=path.join(source,'app/globals.css');
 const input=await fs.readFile(globals,'utf8');
 const result=await postcss([tw({base:source,optimize:false})]).process(input,{from:globals,map:false});
 const ast=scopeCss(result.css,globals);
-// esbuild extracts CSS Modules from real shared client components into the
-// runtime entry's CSS bundle. Native Wiki does not have Next's automatic CSS
-// chunk loader, so include that generated CSS explicitly. The runtime bundle
-// covers the CSS selectors of all split entry chunks (verified at build time).
-const moduleBundle=path.join(out,'assets/runtime.css');
-let modules='';
-if(await fs.stat(moduleBundle).catch(()=>null)){
-  const moduleAst=scopeCss(await fs.readFile(moduleBundle,'utf8'),moduleBundle);
-  modules=moduleAst.toString();
-  console.log(`Shared CSS Modules included: ${Buffer.byteLength(modules)} scoped bytes`);
+// esbuild extracts CSS Modules from real client components into the runtime
+// entry and split chunk CSS bundles. Native Wiki does not have Next's automatic
+// CSS chunk loader, so include every unique generated CSS bundle explicitly.
+const cssCandidates=[path.join(out,'assets/runtime.css')];
+const chunkDir=path.join(out,'assets/chunks');
+if(await fs.stat(chunkDir).catch(()=>null)){
+  for(const name of (await fs.readdir(chunkDir)).filter(f=>f.endsWith('.css')).sort()){
+    cssCandidates.push(path.join(chunkDir,name));
+  }
 }
+const seenCss=new Set();
+const moduleChunks=[];
+for(const cssFile of cssCandidates){
+  if(!await fs.stat(cssFile).catch(()=>null))continue;
+  const raw=await fs.readFile(cssFile,'utf8');
+  if(!raw.trim()||seenCss.has(raw))continue;
+  seenCss.add(raw);
+  moduleChunks.push(scopeCss(raw,cssFile).toString());
+}
+const modules=moduleChunks.join('\n');
+if(modules)console.log(`Shared CSS Modules included (${moduleChunks.length} bundles): ${Buffer.byteLength(modules)} scoped bytes`);
 const katexPath=req.resolve('katex/dist/katex.min.css');
 const katexDir=path.dirname(katexPath);
 const math=scopeCss(await fs.readFile(katexPath,'utf8'),katexPath);

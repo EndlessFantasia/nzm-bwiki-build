@@ -67,7 +67,10 @@ async function mount(el:HTMLElement) {
   const raw=typeof selected==='string'?JSON.parse(selected):selected;
   if(raw===undefined)throw new Error('Missing published route data key '+route?.dataKey);
   const tree=raw.tree??raw;
-  const ids=new Set<string>();collect(tree,ids);await Promise.all([...ids].map(load));
+  const ids=new Set<string>();collect(tree,ids);
+  const queue=[...ids];
+  const workers=Array.from({length:Math.min(2,queue.length)},async()=>{while(queue.length){const next=queue.shift()!;await load(next);}});
+  await Promise.all(workers);
   el.classList.add('nzm-widget');
   el.replaceChildren();
   const content=document.createElement('div');content.setAttribute('data-nzm-content','');el.append(content);
