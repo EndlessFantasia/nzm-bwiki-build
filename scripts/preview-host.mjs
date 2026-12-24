@@ -1,8 +1,42 @@
 import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
+import { resolveIcpFiling, bwikiFilingLayout } from "../runtime/filing-mode.ts";
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 const esc=v=>String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
+// Preview-specific prepaint layout: the initial legal footer is visible,
+// centered in the same home content area, independently of bundle requests.
+// Once React commits, its source component moves this exact DOM instance
+// into a display:contents slot directly after the original shortcuts.
+function renderStaticFiling(){
+ const filing=resolveIcpFiling("127.0.0.1","bwiki");
+ const c=bwikiFilingLayout;
+ if(filing?.kind!=="bwiki-preview")throw Error("Expected local BWIKI filing");
+ return `<style>
+ .nzm-native-shell:has([data-bwiki-filing-parking]){position:relative}
+ [data-bwiki-filing-parking]{position:absolute;left:var(--nzm-host-sidebar-width,0px);right:0;bottom:10px;display:flex;justify-content:center;pointer-events:none;--site-sidebar-width:var(--nzm-host-sidebar-width,0px)}
+ [data-bwiki-static-filing]{box-sizing:border-box;display:flex;flex-shrink:0;flex-direction:column;align-items:center;row-gap:4px;margin-top:8px;text-align:center;font:11px/1.25 Arial,Helvetica,sans-serif;color:var(--color-zinc-500,oklch(.552 .016 285.938));opacity:1;animation:none;--bwiki-filing-clearance:2rem;pointer-events:auto}
+ [data-bwiki-static-filing] [data-bwiki-company-row]{display:flex;width:fit-content;max-width:100%;flex-wrap:wrap;align-items:center;justify-content:center;column-gap:8px;row-gap:2px}
+ [data-bwiki-static-filing] [data-bwiki-company]{min-width:0;flex:1 1 12rem}
+ [data-bwiki-static-filing] [data-bwiki-registration-row]{display:flex;max-width:100%;flex-wrap:wrap;align-items:center;justify-content:center;column-gap:12px;row-gap:2px}
+ [data-bwiki-static-filing] [data-bwiki-registration-row]>span,[data-bwiki-static-filing] [data-bwiki-registration-row]>a{max-width:100%}
+ [data-bwiki-static-filing] a{color:inherit;text-decoration:none;transition:color .15s}
+ [data-bwiki-static-filing] [data-bwiki-registration-row]>a{white-space:nowrap}
+ [data-bwiki-static-filing] a:hover{color:var(--color-zinc-300,#d4d4d8)}
+ [data-bwiki-static-filing] [data-bwiki-logo]{display:inline-flex;flex-shrink:0;align-items:center;justify-content:center;opacity:.6;height:12px;min-width:47.04px;transition:opacity .15s}
+ [data-bwiki-static-filing] [data-bwiki-logo]:hover{opacity:1}
+ [data-bwiki-static-filing] [data-bwiki-logo] img{display:block;width:auto;height:12px}
+ [data-bwiki-static-filing] [data-bwiki-logo-fallback]{font-size:9px;line-height:12px}
+ [data-bwiki-static-filing] [hidden]{display:none!important}
+ @media(min-width:640px){[data-bwiki-static-filing]{margin-top:12px;font-size:12px}[data-bwiki-static-filing] [data-bwiki-company-row]{column-gap:12px}}
+ @media(min-width:1024px){[data-bwiki-static-filing]{--bwiki-filing-clearance:6rem}[data-bwiki-filing-parking]{bottom:0}}
+ @media(min-width:1280px){[data-bwiki-filing-parking]{padding-right:64px}}
+ @media(min-width:1536px){[data-bwiki-filing-parking]{padding-right:112px}}
+ </style><div data-bwiki-filing-parking><footer data-bwiki-preview-filing="" data-bwiki-static-filing="" class="${esc(c.footer)}" style="width:${esc(c.width)}">
+ <div data-bwiki-company-row class="${esc(c.companyRow)}"><a data-bwiki-logo href="${esc(filing.logo.href)}" target="_blank" rel="noopener noreferrer" title="bilibili" class="${esc(c.logo)}"><img src="${esc(filing.logo.src)}" alt="${esc(filing.logo.label)}" width="196" height="50" class="${esc(c.logoImage)}"><span data-bwiki-logo-fallback hidden>${esc(filing.logo.label)}</span></a><span data-bwiki-company class="${esc(c.company)}">${esc(filing.company)}</span></div>
+ <div data-bwiki-registration-row class="${esc(c.registrationsRow)}"><span class="${esc(c.registrations)}">${esc(filing.registrations)}</span><a href="${esc(filing.icp.href)}" target="_blank" rel="noopener noreferrer" class="${esc(c.link)}">${esc(filing.icp.label)}</a><a href="${esc(filing.police.href)}" target="_blank" rel="noopener noreferrer" class="${esc(c.link)}">${esc(filing.police.label)}</a></div>
+ </footer></div><script>(()=>{const f=document.querySelector("[data-bwiki-static-filing]"),img=f?.querySelector("img"),fallback=f?.querySelector("[data-bwiki-logo-fallback]");if(!img||!fallback)return;const fail=()=>{img.hidden=true;fallback.hidden=false};img.addEventListener("error",fail,{once:true});if(img.complete&&!img.naturalWidth)fail()})()</script>`;
+}
 const tokenBlock=fs.readFileSync(path.join(root,".cache/source/app/globals.css"),"utf8").match(/:root\s*\{([\s\S]*?)\}/)?.[1];
 if(!tokenBlock)throw Error("Missing pinned source theme tokens");
 const css=`
@@ -125,7 +159,7 @@ export function createPreviewHost(manifest,dist){
 <div class="nzm-native-header-tools"><button class="nzm-native-tool" type="button" data-nzm-search-open aria-label="搜索资料" title="搜索资料 Ctrl+P">${icons.search}<span>搜索</span><kbd>Ctrl+P</kbd></button><button class="nzm-native-tool" type="button" data-nzm-command-open aria-label="命令面板" title="命令面板 Ctrl+Shift+P">${icons.command}</button><a class="nzm-native-tool" href="https://github.com/EndlessFantasia/nzm-wiki" aria-label="GitHub" title="GitHub" target="_blank" rel="noopener noreferrer">${icons.github}</a><button class="nzm-native-nav-toggle" type="button" aria-label="栏目导航" aria-expanded="false" aria-controls="nzm-native-sidebar">${icons.menu}</button></div></div></header>
 <div class="nzm-native-search" hidden role="search"><input type="search" aria-label="搜索图鉴与词条" placeholder="搜索图鉴、武器、插件与词条…" autocomplete="off"><ul class="nzm-native-results" aria-label="搜索结果"></ul></div>
 <aside class="nzm-native-sidebar" id="nzm-native-sidebar"><div class="nzm-native-brand-row">${brand}</div><nav aria-label="站点栏目"><div class="nzm-native-nav-scroll">${featured?`<div class="nzm-native-nav-featured">${featured}</div>`:""}${sections}</div><div class="nzm-native-footer"><div class="nzm-native-footer-row">${footer.map(link).join("")}<details class="nzm-native-platform"><summary title="BWIKI 本地预览控制">BWIKI</summary><div class="nzm-native-platform-panel"><a href="/?title=${encodeURIComponent(route.title)}">本地编辑</a><button type="button" data-host-search>词条搜索</button><span title="本地预览不与生产站通信">登录（离线）</span></div></details></div></div></nav></aside>
-<main class="nzm-native-main">${content}</main></div></div>
+<main class="nzm-native-main">${content}</main></div>${route.path==="/"?renderStaticFiling():""}</div>
 <script>(()=>{const root=document.querySelector("[data-nzm-preview-host]");const toggle=root.querySelector(".nzm-native-nav-toggle"),side=root.querySelector(".nzm-native-sidebar");toggle.addEventListener("click",()=>{const open=toggle.getAttribute("aria-expanded")!=="true";toggle.setAttribute("aria-expanded",String(open));side.dataset.open=String(open)});
 const panel=root.querySelector(".nzm-native-search"),input=panel.querySelector("input"),results=panel.querySelector(".nzm-native-results");const openFallback=()=>{panel.hidden=false;input.focus()};const shortcut=shift=>document.dispatchEvent(new KeyboardEvent("keydown",{key:"p",ctrlKey:true,shiftKey:shift,bubbles:true,cancelable:true}));
 root.querySelector("[data-nzm-search-open]").addEventListener("click",()=>{shortcut(false);setTimeout(()=>{if(!document.querySelector('.palette, dialog[open], [role="dialog"][aria-modal="true"]'))openFallback()},160)});

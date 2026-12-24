@@ -13,6 +13,21 @@ const bwikiFiling = Object.freeze({
   logo: Object.freeze({ label: "BILIBILI", href: "https://www.bilibili.com", src: "https://static.biligame.net/common/images/bilibili-logo-game.png" }),
 });
 
+// A single layout definition for the source component and the local preview's
+// server-rendered, preloaded footer. Tailwind discovers these class strings
+// through the clean source @source "../lib" input.
+export const bwikiFilingLayout = Object.freeze({
+  footer: "mt-2 flex shrink-0 flex-col items-center gap-y-1 text-center text-[11px] leading-tight text-zinc-500 [--bwiki-filing-clearance:2rem] sm:mt-3 sm:text-xs lg:[--bwiki-filing-clearance:6rem]",
+  width: "min(calc(100dvw - var(--site-sidebar-width, 0px) - var(--bwiki-filing-clearance, 2rem)), 75rem)",
+  companyRow: "flex w-fit max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-0.5 sm:gap-x-3",
+  logo: "inline-flex shrink-0 items-center opacity-60 transition-opacity hover:opacity-100",
+  logoImage: "h-3 w-auto",
+  company: "min-w-0 flex-[1_1_12rem]",
+  registrationsRow: "flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-0.5",
+  registrations: "max-w-full",
+  link: "max-w-full whitespace-nowrap transition-colors hover:text-zinc-300",
+});
+
 export function resolveIcpFiling(hostname: string, mode: string = "auto", development = false) {
   const host = hostname.toLowerCase();
   const loopback = host === "localhost" || host === "127.0.0.1";

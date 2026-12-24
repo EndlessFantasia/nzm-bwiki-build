@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
-import { resolveIcpFiling } from "@/lib/icp-filing";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { bwikiFilingLayout, resolveIcpFiling } from "@/lib/icp-filing";
 
 const subscribe = () => () => {};
 const getSnapshot = () => resolveIcpFiling(
@@ -14,29 +14,46 @@ const getServerSnapshot = () => null;
 export function IcpFilingNotice() {
   const filing = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const [logoFailed, setLogoFailed] = useState(false);
+  const staticSlot = useRef<HTMLDivElement>(null);
+  const staticFooter = filing?.kind === "bwiki-preview" && typeof document !== "undefined"
+    ? document.querySelector<HTMLElement>("[data-bwiki-static-filing]")
+    : null;
+  // The local host has preloaded this exact DOM instance before any runtime
+  // requests. Move it to the original Home child position in the initial
+  // layout effect, before painting. It retains the same links and logo.
+  useLayoutEffect(() => {
+    const slot = staticSlot.current;
+    if (!slot || !staticFooter) return;
+    const parking = staticFooter.parentElement;
+    slot.appendChild(staticFooter);
+    staticFooter.dataset.bwikiMounted = "";
+    return () => {
+      delete staticFooter.dataset.bwikiMounted;
+      if (parking?.isConnected) parking.appendChild(staticFooter);
+    };
+  }, [staticFooter]);
   if (!filing) return null;
 
   if (filing.kind === "bwiki-preview") {
+    if (staticFooter) return <div ref={staticSlot} data-bwiki-filing-slot="" style={{ display: "contents" }} />;
     return (
       <footer
         data-bwiki-preview-filing=""
-        className="mt-2 flex shrink-0 flex-col items-center gap-y-1 text-center text-[11px] leading-tight text-zinc-500 [--bwiki-filing-clearance:2rem] sm:mt-3 sm:text-xs lg:[--bwiki-filing-clearance:6rem]"
-        style={{
-          width: "min(calc(100dvw - var(--site-sidebar-width, 0px) - var(--bwiki-filing-clearance, 2rem)), 75rem)",
-        }}
+        className={bwikiFilingLayout.footer}
+        style={{ width: bwikiFilingLayout.width }}
       >
-        <div className="flex w-fit max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-0.5 sm:gap-x-3">
-          <a href={filing.logo.href} target="_blank" rel="noopener noreferrer" title="bilibili" className="inline-flex shrink-0 items-center opacity-60 transition-opacity hover:opacity-100">
+        <div className={bwikiFilingLayout.companyRow}>
+          <a href={filing.logo.href} target="_blank" rel="noopener noreferrer" title="bilibili" className={bwikiFilingLayout.logo}>
             {!logoFailed
-              ? <img src={filing.logo.src} alt={filing.logo.label} className="h-3 w-auto sm:h-3.5" onError={() => setLogoFailed(true)} />
+              ? <img src={filing.logo.src} alt={filing.logo.label} width={196} height={50} className={bwikiFilingLayout.logoImage} onError={() => setLogoFailed(true)} />
               : <span>{filing.logo.label}</span>}
           </a>
-          <span className="min-w-0 flex-[1_1_12rem]">{filing.company}</span>
+          <span className={bwikiFilingLayout.company}>{filing.company}</span>
         </div>
-        <div className="flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-0.5">
-          <span className="max-w-full">{filing.registrations}</span>
-          <a href={filing.icp.href} target="_blank" rel="noopener noreferrer" className="max-w-full whitespace-nowrap transition-colors hover:text-zinc-300">{filing.icp.label}</a>
-          <a href={filing.police.href} target="_blank" rel="noopener noreferrer" className="max-w-full whitespace-nowrap transition-colors hover:text-zinc-300">{filing.police.label}</a>
+        <div className={bwikiFilingLayout.registrationsRow}>
+          <span className={bwikiFilingLayout.registrations}>{filing.registrations}</span>
+          <a href={filing.icp.href} target="_blank" rel="noopener noreferrer" className={bwikiFilingLayout.link}>{filing.icp.label}</a>
+          <a href={filing.police.href} target="_blank" rel="noopener noreferrer" className={bwikiFilingLayout.link}>{filing.police.label}</a>
         </div>
       </footer>
     );
