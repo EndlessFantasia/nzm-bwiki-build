@@ -3,6 +3,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import registry from 'nzm:registry';
 import {resolvePublicAsset} from './asset-path';
 import {config, hrefFor, type Release} from './bridge';
+import {readReleaseJson} from './native-json';
 
 type Wire = any;
 const modules=new Map<string,Promise<Record<string,unknown>>>();
@@ -48,9 +49,7 @@ function decode(value:Wire):any {
 const roots=new Map<HTMLElement,Root>();
 async function getManifest() {
  const c=config();if(c.manifest)return c.manifest;
- const response=await fetch(c.manifestUrl||'/release.json',{credentials:'omit'});
- if(!response.ok)throw new Error('Release manifest '+response.status);
- return c.manifest=await response.json() as Release;
+ return c.manifest=await readReleaseJson(c.manifestUrl||'/release.json') as Release;
 }
 async function mount(el:HTMLElement) {
  if(roots.has(el)||el.dataset.nzmLoading==='1')return;
@@ -63,9 +62,10 @@ async function mount(el:HTMLElement) {
   if(route)c.route=route.path;
   const url=data||route?.data;
   if(!url)throw new Error('No published route for this page');
-  const response=await fetch(url,{credentials:'omit'});
-  if(!response.ok)throw new Error('Route data '+response.status);
-  const raw=await response.json();
+  const payload=await readReleaseJson(url,route?.dataParts);
+  const selected=route?.dataKey==null?payload:payload?.[route.dataKey];
+  const raw=typeof selected==='string'?JSON.parse(selected):selected;
+  if(raw===undefined)throw new Error('Missing published route data key '+route?.dataKey);
   const tree=raw.tree??raw;
   const ids=new Set<string>();collect(tree,ids);await Promise.all([...ids].map(load));
   el.classList.add('nzm-widget');

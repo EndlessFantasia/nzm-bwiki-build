@@ -1,8 +1,8 @@
-export type Route = { path: string; title: string; data: string };
+export type Route = { path: string; title: string; data: string; dataKey?: string; dataParts?:string[] };
 export type Release = { version: string; routes: Route[]; assetMap?: Record<string,string> };
 export type Config = {
  manifest?: Release; manifestUrl?: string; route?: string; assetBase?: string;
- assetMap?: Record<string,string>; hrefForRoute?: (route: Route) => string;
+ assetMap?: Record<string,string>; assetParts?: Record<string,string[]>; hrefForRoute?: (route: Route) => string;
  wikiBase?: string; preview?: boolean;
 };
 declare global { interface Window { __NZM_BWIKI__?: Config; __NZM_PREVIEW__?: Config } }

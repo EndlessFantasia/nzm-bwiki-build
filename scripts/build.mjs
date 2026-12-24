@@ -1,3 +1,4 @@
+import {adaptDerivedJsonConsumer} from './derived-json-adapter.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -192,6 +193,7 @@ const browserPlugin={name:'nzm-browser-platform-adapters',setup(build){
   build.onLoad({filter:/\.[jt]sx?$/},({path:file})=>{
     if(!file.startsWith(sourceDir+path.sep)||file.includes(`${path.sep}node_modules${path.sep}`))return;
     let code=fs.readFileSync(file,'utf8');let changed=false;const id=relId(file);
+    const adaptedJson=adaptDerivedJsonConsumer(id,code);if(adaptedJson!==null){code=adaptedJson;changed=true;}
     if(id==='components/IcpFilingNotice.tsx') {code=fs.readFileSync(path.join(root,'patches/source/IcpFilingNotice.tsx'),'utf8');changed=true;}
     if(id==='components/HoverPreviewPanel.tsx') {code=code.replace('document.body,','document.querySelector("[data-nzm-portal]") ?? document.body,');changed=true;}
     if(id==='components/season-talents/TalentPassiveSelector.tsx') {code=code.replace('</dialog>, document.body);','</dialog>, document.querySelector("[data-nzm-portal]") ?? document.body);');changed=true;}

@@ -1,0 +1,4 @@
+<div class="nzm-widget" data-nzm-root="1" data-nzm-route="<!--{$route|escape:'html'}-->" data-nzm-manifest="<!--{$manifest|default:''|escape:'html'}-->" data-nzm-version="<!--{$version|default:''|escape:'html'}-->" data-nzm-sandbox="<!--{$sandbox|default:'0'|escape:'html'}-->">
+  <p>正在加载逆战未来维基组件；如果加载失败，请使用下方原站链接。</p>
+</div>
+<script src="/nzwl/index.php?title=MediaWiki%3ANZM%2FLoader.js&amp;action=raw&amp;ctype=text%2Fjavascript" defer></script>

@@ -12,6 +12,16 @@ on:
         description: Exact SHA of this workflow/build repository checkout
         type: string
         required: true
+      native_plan:
+        description: none, sandbox, or full (no online writes in this workflow)
+        type: string
+        required: false
+        default: none
+      native_text:
+        description: Use previously verified native plaintext data model
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -85,12 +95,53 @@ jobs:
           node scripts/verify-ci.mjs "$SOURCE_SHA" --require-notices
 
       - name: Upload compilation and dry-run artifact (no publication)
+        if: inputs.native_plan == 'none'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.source.outputs.artifact }}
           path: builder/dist/
           if-no-files-found: error
           retention-days: 7
+          compression-level: 1
+
+      - name: Prepare immutable native publication plan (no secrets or remote writes)
+        if: inputs.native_plan != 'none'
+        working-directory: builder
+        env:
+          PLAN_MODE: ${{ inputs.native_plan }}
+          NATIVE_TEXT: ${{ inputs.native_text }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PLAN_MODE" == sandbox || "$PLAN_MODE" == full ]] || { echo 'Invalid native plan mode'; exit 1; }
+          common=(--native --native-shards --loader-file runtime/bwiki-loader.js --widget-file runtime/bwiki-widget.wikitext)
+          if [[ "$NATIVE_TEXT" == true ]]; then common+=(--native-text); fi
+          sandbox=("${common[@]}" --out .cache/native-sandbox)
+          for route in / /weapons /perks /damage /multiplier /season-talents /builds; do sandbox+=(--sandbox-route "$route"); done
+          detail="$(node -e 'const m=require("./dist/release.json");const r=m.routes.find(x=>x.path.startsWith("/weapons/")&&decodeURIComponent(x.path).endsWith("/精绝兽神"));if(!r)process.exit(2);console.log(r.path)')"
+          sandbox+=(--sandbox-route "$detail")
+          node scripts/bwiki-release-plan.mjs "${sandbox[@]}"
+          if [[ "$PLAN_MODE" == full ]]; then
+            node scripts/bwiki-release-plan.mjs "${common[@]}" --include-navigation --out .cache/native-plan
+            node scripts/bwiki-approve-existing.mjs .cache/native-plan/approved-replacements.json
+          fi
+
+      - name: Upload reviewed native publication plan
+        if: inputs.native_plan != 'none'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nzm-bwiki-native-${{ steps.source.outputs.sha }}-${{ inputs.builder_ref }}
+          path: |
+            builder/.cache/native-sandbox/release-plan.json
+            builder/.cache/native-sandbox/workspace/
+            builder/.cache/native-sandbox/public-inventory.json
+            builder/.cache/native-plan/release-plan.json
+            builder/.cache/native-plan/workspace/
+            builder/.cache/native-plan/public-inventory.json
+            builder/.cache/native-plan/approved-replacements.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
           compression-level: 1
 
 
