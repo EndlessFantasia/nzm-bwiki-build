@@ -35,7 +35,7 @@ async function main() {
   if (!session) throw new Error('BWIKI_SESSDATA is not configured');
   // Session remains in memory, only sent to the fixed BWIKI API endpoint via
   // the client. Nothing in this script logs credentials, headers or API bodies.
-  const api = new BwikiApiClient({ cookie: 'SESSDATA=' + session, expectedUser: EXPECTED_USER, allowWrite: true, minIntervalMs: 1000,allowFaster:true });
+  const api = new BwikiApiClient({ cookie: 'SESSDATA=' + session, expectedUser: EXPECTED_USER, allowWrite: true, minIntervalMs: 1800 });
   const identity = await api.authenticate();
   for (const right of ['edit','createpage','editinterface','editwidgets']) if (!identity.rights.includes(right)) throw new Error('Required BWIKI permission is not available');
   console.log('Verified intended BWIKI account and sandbox editing permissions.');
@@ -43,13 +43,16 @@ async function main() {
   // Read all baselines before touching the site. Independent probe names are
   // create-only except for exact byte-identical idempotent repeats.
   const baselines = new Map();
-  for (const file of files) {
-    const baseline = await api.readPage(file.title);
+  const read = await api.readPages(files.map(file => file.title));
+  for (let index=0;index<files.length;index++) {
+    const file=files[index], baseline=read[index];
     if (baseline.title !== file.title || (baseline.exists && baseline.text !== file.text)) throw new Error('Sandbox title already occupied or canonicalization mismatch: ' + file.title);
     baselines.set(file.title,baseline);
   }
   for (const file of files) {
-    const result = await api.editPage({ ...file,baseline:baselines.get(file.title),summary:'NZM Wiki 独立原生模块兼容性测试' });
+    const baseline=baselines.get(file.title);
+    if(baseline.exists&&baseline.contentModel===file.contentModel&&baseline.text===file.text){console.log('unchanged: '+file.title+' revision '+baseline.revId);continue}
+    const result = await api.editPage({ ...file,baseline,summary:'NZM Wiki 独立原生模块兼容性测试' });
     console.log(result.status + ': ' + file.title + ' revision ' + result.revId);
   }
   // Independent optional model probe. Failure of a specifically unsupported
