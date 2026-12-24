@@ -35,7 +35,7 @@ async function main() {
   if (!session) throw new Error('BWIKI_SESSDATA is not configured');
   // Session remains in memory, only sent to the fixed BWIKI API endpoint via
   // the client. Nothing in this script logs credentials, headers or API bodies.
-  const api = new BwikiApiClient({ cookie: 'SESSDATA=' + session, expectedUser: EXPECTED_USER, allowWrite: true, minIntervalMs: 1800 });
+  const api = new BwikiApiClient({ cookie: 'SESSDATA=' + session, expectedUser: EXPECTED_USER, allowWrite: true, minIntervalMs: 1000,allowFaster:true });
   const identity = await api.authenticate();
   for (const right of ['edit','createpage','editinterface','editwidgets']) if (!identity.rights.includes(right)) throw new Error('Required BWIKI permission is not available');
   console.log('Verified intended BWIKI account and sandbox editing permissions.');

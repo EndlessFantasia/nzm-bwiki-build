@@ -31,8 +31,14 @@ const makeMock=()=>{
    if(fields.meta==='tokens')return json({query:{tokens:{logintoken:'synthetic-login'}}});
    if(fields.meta==='siteinfo')return json({query:{general:{sitename:'synthetic'},namespaces:{}}});
    if(fields.prop==='revisions'){
-    const p=state.pages.get(fields.titles);
-    return json({curtimestamp:now,query:{pages:[p?{title:fields.titles,revisions:[{revid:p.revId,timestamp:p.timestamp,slots:{main:{content:p.text,contentmodel:p.contentModel}}}]}:{title:fields.titles,missing:true}]}});
+    assert(url.href.length<=6000);const names=fields.titles.split('|'),normalized=[],pages=new Map();
+    for(const name of names){
+     const title=name.replaceAll('_',' ');
+     if(title!==name)normalized.push({from:name,to:title});
+     const p=state.pages.get(title);
+     pages.set(title,p?{title,revisions:[{revid:p.revId,timestamp:p.timestamp,slots:{main:{content:p.text,contentmodel:p.contentModel}}}]}:{title,missing:true});
+    }
+    return json({curtimestamp:now,query:{normalized,pages:[...pages.values()].reverse()}});
    }
    if(fields.prop==='imageinfo'){
     const f=state.files.get(fields.titles.slice(5));
@@ -73,6 +79,16 @@ assert.throws(()=>new BwikiApiClient({...synthetic,apiUrl:'https://example.test/
 const client=new BwikiApiClient(synthetic);
 assert.equal((await client.authenticate()).name,account);
 assert.equal((await client.siteInfo()).general.sitename,'synthetic');
+const batchBefore=state.requests.length;
+const batch=await client.readPages(['test','Other_page','third']);
+assert.deepEqual(batch.map(p=>[p.title,p.exists,p.startTimestamp]),[['test',true,now],['Other page',false,now],['third',false,now]]);
+assert.equal(state.requests.length,batchBefore+1);
+await assert.rejects(client.readPages(['Other_page','Other page']),e=>e.code==='ambiguous-page-read');
+await assert.rejects(client.readPages(Array.from({length:21},(_,i)=>'Title'+i)),/1–20/);
+const splitBefore=state.requests.length;
+const wide=Array.from({length:20},(_,i)=>'\u754c'.repeat(220)+i);
+assert.deepEqual((await client.readPages(wide)).map(p=>p.title),wide);
+assert(state.requests.length>splitBefore+1);
 let base=await client.readPage('test');
 const first=await client.editPage({title:'test',text:'new',summary:'publish test',baseline:base});
 assert.equal(first.status,'edited');

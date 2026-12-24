@@ -42,9 +42,9 @@ function isWriteAuthorized(env){
 }
 export class BwikiApiClient {
   #apiUrl;#fetch;#cookies;#username;#password;#expectedUser;#allowWrite;#env;#identity=null;#csrf=null;
-  #lastRequest=0;#scheduler=Promise.resolve();#minInterval;#retryCount;#timeout;#sleep;#maxPageBytes;#maxUploadBytes;#chunkSize;
+  #lastRequest=0;#scheduler=Promise.resolve();#minInterval;#allowFaster;#retryCount;#timeout;#sleep;#maxPageBytes;#maxUploadBytes;#chunkSize;
   constructor({apiUrl=DEFAULT_API,cookie,botUsername,botPassword,expectedUser,allowWrite=false,env=process.env,
-      fetchImpl=globalThis.fetch,minIntervalMs=850,retryCount=3,timeoutMs=30000,sleep=delay,
+      fetchImpl=globalThis.fetch,minIntervalMs=850,allowFaster=false,retryCount=3,timeoutMs=30000,sleep=delay,
       maxPageBytes=1_048_576,maxUploadBytes=8_388_608,chunkSize=1_048_576}={}){
     this.#apiUrl=exactApi(apiUrl);
     if(typeof fetchImpl!=='function')throw new Error('Invalid fetch function');
@@ -54,7 +54,7 @@ export class BwikiApiClient {
     if((botUsername&&!botPassword)||(!botUsername&&botPassword))throw new Error('Incomplete bot credentials');
     if(!Number.isSafeInteger(minIntervalMs)||minIntervalMs<0||(fetchImpl===globalThis.fetch&&minIntervalMs<500))throw new Error('Invalid API throttle');
     if(!Number.isSafeInteger(retryCount)||retryCount<0||retryCount>5)throw new Error('Invalid retry count');
-    this.#retryCount=retryCount;this.#minInterval=minIntervalMs;this.#timeout=positiveInt(timeoutMs,'API timeout',120000);
+    this.#retryCount=retryCount;this.#minInterval=minIntervalMs;this.#allowFaster=allowFaster===true;this.#timeout=positiveInt(timeoutMs,'API timeout',120000);
     this.#sleep=sleep;this.#maxPageBytes=positiveInt(maxPageBytes,'page byte limit',16*1024*1024);
     this.#maxUploadBytes=positiveInt(maxUploadBytes,'upload byte limit',128*1024*1024);
     this.#chunkSize=positiveInt(chunkSize,'upload chunk size',4*1024*1024);
@@ -139,12 +139,17 @@ export class BwikiApiClient {
       const result=await this.#request({action:'login',lgname:this.#username,lgpassword:this.#password,lgtoken:token},{write:true,login:true});
       if(result.login?.result!=='Success')throw new BwikiApiError('bot-password-login-failed');
     }
-    const result=await this.#request({action:'query',meta:'userinfo|tokens',uiprop:'rights|groups',type:'csrf'});
+    const result=await this.#request({action:'query',meta:'userinfo|tokens',uiprop:'rights|groups|ratelimits',type:'csrf'});
     const user=result.query?.userinfo,token=result.query?.tokens?.csrftoken;
     if(!user||user.anon!==undefined&&user.anon!==false||!user.id||user.name!==this.#expectedUser||typeof token!=='string'||!token||token==='+\\')throw new BwikiApiError('identity-or-csrf-not-verified');
     this.#identity={name:user.name,rights:new Set(user.rights||[])};
+    const flags=Object.fromEntries(['apihighlimits','noratelimit','bot','markbotedits'].map(right=>[right,this.#identity.rights.has(right)]));
+    const editLimits=Object.values(user.ratelimits?.edit||{}).map(item=>({hits:Number(item?.hits),seconds:Number(item?.seconds)})).filter(item=>Number.isFinite(item.hits)&&Number.isFinite(item.seconds)&&item.hits>0&&item.seconds>0);
+    // Even an unrestricted MediaWiki account remains below the platform's
+    // published HTTP request rate. Do not infer exemption from outer controls.
+    if(this.#allowFaster&&flags.noratelimit)this.#minInterval=Math.min(this.#minInterval,600);
     this.#csrf=token;
-    return {name:user.name,rights:[...this.#identity.rights]};
+    return {name:user.name,rights:[...this.#identity.rights],rateMetadata:{...flags,editLimits,minIntervalMs:this.#minInterval}};
   }
   async #ready(right){
     this.#gate();if(!this.#identity)await this.authenticate();
@@ -164,15 +169,42 @@ export class BwikiApiClient {
     const data=await this.#request({action:'query',meta:'siteinfo',siprop:'general|namespaces|namespacealiases|fileextensions'});
     return data.query;
   }
-  async readPage(title){
-    safeTitle(title);
-    const data=await this.#request({action:'query',prop:'revisions',titles:title,rvprop:'ids|timestamp|content|contentmodel',rvslots:'main',curtimestamp:'1'});
-    const page=data.query?.pages?.[0],current=data.curtimestamp;
-    if(!page||!validTime(current)||page.invalid)throw new BwikiApiError('invalid-page-read');
-    if(page.missing)return {title:page.title||title,exists:false,startTimestamp:current,revId:null,timestamp:null,text:null,contentModel:null};
-    const rev=page.revisions?.[0],slot=rev?.slots?.main,text=slot?.content??rev?.content;
-    if(!rev||!Number.isSafeInteger(rev.revid)||rev.revid<=0||!validTime(rev.timestamp)||typeof text!=='string')throw new BwikiApiError('missing-page-revision');
-    return {title:page.title||title,exists:true,startTimestamp:current,revId:rev.revid,timestamp:rev.timestamp,text,contentModel:slot?.contentmodel??rev?.contentmodel??page.contentmodel??null};
+  async readPage(title){return (await this.readPages([title]))[0];}
+  async readPages(titles){
+    if(!Array.isArray(titles)||!titles.length||titles.length>20||new Set(titles).size!==titles.length)throw new Error('Read batch requires 1–20 unique titles');
+    for(const title of titles)safeTitle(title);
+    const output=[];let group=[];
+    // Bound encoded URL length including query overhead. No POST or mutation
+    // is needed for batch reads. Very large title lists split transparently.
+    const params=values=>({action:'query',prop:'revisions',titles:values.join('|'),rvprop:'ids|timestamp|content|contentmodel',rvslots:'main',curtimestamp:'1'});
+    const size=values=>new URLSearchParams({...params(values),format:'json',formatversion:'2',maxlag:'5'}).toString().length+this.#apiUrl.length+1;
+    const run=async values=>{
+      const data=await this.#request(params(values)),pages=data.query?.pages,current=data.curtimestamp;
+      if(!Array.isArray(pages)||!validTime(current))throw new BwikiApiError('invalid-page-read');
+      const normalized=new Map();
+      for(const entry of data.query?.normalized||[]){if(typeof entry?.from!=='string'||typeof entry?.to!=='string'||normalized.has(entry.from))throw new BwikiApiError('invalid-title-normalization');normalized.set(entry.from,entry.to);}
+      const byTitle=new Map();
+      for(const page of pages){if(!page||typeof page.title!=='string'||page.invalid||byTitle.has(page.title))throw new BwikiApiError('invalid-page-read');byTitle.set(page.title,page);}
+      const canonicalSeen=new Set();
+      for(const title of values){
+        const canonical=normalized.get(title)||title,page=byTitle.get(canonical);
+        if(!page||canonicalSeen.has(canonical))throw new BwikiApiError('ambiguous-page-read');
+        canonicalSeen.add(canonical);
+        if(page.missing){output.push({title:page.title,exists:false,startTimestamp:current,revId:null,timestamp:null,text:null,contentModel:null});continue;}
+        const rev=page.revisions?.[0],slot=rev?.slots?.main,text=slot?.content??rev?.content;
+        if(!rev||!Number.isSafeInteger(rev.revid)||rev.revid<=0||!validTime(rev.timestamp)||typeof text!=='string')throw new BwikiApiError('missing-page-revision');
+        output.push({title:page.title,exists:true,startTimestamp:current,revId:rev.revid,timestamp:rev.timestamp,text,contentModel:slot?.contentmodel??rev?.contentmodel??page.contentmodel??null});
+      }
+      if(canonicalSeen.size!==byTitle.size)throw new BwikiApiError('unexpected-page-read');
+    };
+    for(const title of titles){
+      if(group.length&&size([...group,title])>6000){await run(group);group=[];}
+      if(size([title])>6000)throw new Error('Encoded page title too long');
+      group.push(title);
+    }
+    if(group.length)await run(group);
+    if(new Set(output.map(page=>page.title)).size!==output.length)throw new BwikiApiError('ambiguous-page-read');
+    return output;
   }
   async editPage({title,text,baseline,summary,contentModel}){
     await this.#ready('edit');safeTitle(title);summaryText(summary);
