@@ -91,7 +91,7 @@ const serverPlugin={name:'nzm-server-client-boundaries',setup(build){
     if(!file.startsWith(sourceDir+path.sep)||file.includes(`${path.sep}node_modules${path.sep}`))return;
     const code=fs.readFileSync(file,'utf8');
     if(relId(file)==='app/page.tsx'){
-      const replaced=code.replace(/\{\s*href:\s*"\/records"\s*,\s*icon:\s*"\/icons\/home\/records\.png"\s*,\s*title:\s*"战绩面板"\s*,?\s*\}/,'{\n    href: "/builds",\n    icon: "/icons/home/builds.png",\n    title: "攻略搭配",\n  }');
+      const replaced=code.replace(/,?\s*\{\s*href:\s*"\/records"\s*,\s*icon:\s*"\/icons\/home\/records\.png"\s*,\s*title:\s*"战绩面板"\s*,?\s*\},?/,'');
       if(replaced!==code)return {contents:replaced,loader:'tsx',resolveDir:path.dirname(file)};
     }
     if(!/^\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*["']use client["']\s*;?/.test(code))return;

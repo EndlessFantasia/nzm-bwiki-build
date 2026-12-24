@@ -8,7 +8,7 @@ export const NATIVE_UI_MODELS=Object.freeze({
  'MediaWiki:Gadgets-definition':'wikitext'
 });
 export const NATIVE_UI_TITLES=Object.freeze(Object.keys(NATIVE_UI_MODELS));
-const ICONS=['weapons','perks','tower-defense','enemies','overlimit','builds'];
+const ICONS=['weapons','perks','tower-defense','enemies','overlimit'];
 const HOST='html:has(#mw-content-text .nzm-widget[data-nzm-root]) {';
 const TOKEN_END='  font-size: 16px !important;';
 const check=(x,m)=>{if(!x)throw new Error(m);};
