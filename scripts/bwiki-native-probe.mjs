@@ -1,4 +1,5 @@
 import { BwikiApiClient } from './bwiki-api.mjs';
+import { canonicalWikiText } from './bwiki-wikitext.mjs';
 
 // Independently addressable compatibility probe. No existing site pages,
 // Widget:NZM, Common.js or Common.css are edited by this test.
@@ -24,7 +25,7 @@ const files = [
     `root.textContent='原生资源测试 '+version+' / '+result.value;root.dataset.ready='true';const button=document.createElement('button');button.type='button';button.textContent='交互测试';button.addEventListener('click',()=>{root.dataset.clicked='true';button.textContent='交互正常'});root.appendChild(button)}\n` },
   { title: widget, contentModel: 'wikitext', text: '<div id="nzm-native-probe" class="nzm-native-probe">NZM Wiki 原生模块兼容性测试（仅测试页）</div>\n<script type="module" src="'+raw(entry,'text/javascript').replaceAll('&','&amp;')+'"></script>\n' },
   { title: page, contentModel: 'wikitext', text: '{{#widget:NZM-SandboxProbe}}\n\n来源：[https://nzm-wiki.com/ 逆战未来维基（nzm-wiki）]\n' }
-];
+].map(file => ({ ...file, text: canonicalWikiText(file.text) }));
 
 async function main() {
   if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true' || process.env.GITHUB_REF !== 'refs/heads/main' || process.env.BWIKI_PROTECTED_DEPLOY !== '1') throw new Error('Protected main deployment only');
