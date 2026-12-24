@@ -206,7 +206,7 @@ export class BwikiApiClient {
     if(new Set(output.map(page=>page.title)).size!==output.length)throw new BwikiApiError('ambiguous-page-read');
     return output;
   }
-  async editPage({title,text,baseline,summary,contentModel}){
+  async editPage({title,text,baseline,summary,contentModel,deferVerification=false}){
     await this.#ready('edit');safeTitle(title);summaryText(summary);
     if(typeof text!=='string'||Buffer.byteLength(text,'utf8')>this.#maxPageBytes)throw new Error('Page exceeds configured conservative byte limit');
     if(!baseline||baseline.title!==title||typeof baseline.exists!=='boolean'||!validTime(baseline.startTimestamp))throw new Error('Exact page baseline required');
@@ -226,8 +226,9 @@ export class BwikiApiClient {
     const result=await this.#mutate(fields);
     if(result.edit?.result!=='Success'||!Number.isSafeInteger(result.edit.newrevid??result.edit.oldrevid))throw new BwikiApiError('edit-result-unverified',{uncertain:true});
     const revId=result.edit.newrevid??result.edit.oldrevid;
+    if(deferVerification===true)return {status:"edited-unverified",revId,title};
     const after=await this.readPage(title);
-    if(after.revId!==revId||after.text!==text)throw new BwikiApiError('post-edit-verification-failed',{uncertain:true});
+    if(after.title!==title||after.revId!==revId||after.text!==text||(contentModel&&after.contentModel!==contentModel))throw new BwikiApiError('post-edit-verification-failed',{uncertain:true});
     return {status:'edited',revId,title};
   }
   async readFile(filename){

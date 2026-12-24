@@ -114,6 +114,12 @@ const before=state.requests.filter(r=>r.action==='edit').length;
 state.editFault=()=>{throw new Error('synthetic network secret must not be reflected');};
 await assert.rejects(client.editPage({title:'test',text:'ambiguous',summary:'network failure',baseline:await client.readPage('test')}),e=>e.code==='transport-or-invalid-json'&&e.uncertain===true&&!e.message.includes('secret'));
 assert.equal(state.requests.filter(r=>r.action==='edit').length,before+1);
+const deferredBaseline=await client.readPage('deferred');
+const deferredBefore=state.requests.length;
+const deferred=await client.editPage({title:'deferred',text:'deferred',summary:'deferred verification',baseline:deferredBaseline,contentModel:'wikitext',deferVerification:true});
+assert.equal(deferred.status,'edited-unverified');
+assert.equal(state.requests.length,deferredBefore+1); // POST only until explicit readback.
+assert.equal((await client.readPage('deferred')).revId,deferred.revId);
 const small=Buffer.from('abc');
 assert.equal((await client.uploadFile({filename:'small.webp',bytes:small,comment:'test upload'})).sha1,sha1(small));
 assert.equal((await client.uploadFile({filename:'small.webp',bytes:small,comment:'test upload'})).status,'unchanged');

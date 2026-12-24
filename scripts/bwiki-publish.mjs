@@ -122,24 +122,52 @@ export async function publish({api,publication,mode,previous,approvals,checkpoin
   await flush();return result;
  }
  async function apply(items){
-  // Resolve every baseline for the batch before making its first write.
+  // Resolve every baseline for the outer batch before making its first write.
   const prepared=await baselines(items);
+  let pending=[],pendingBytes=0;
+  async function verifyPending(){
+   if(!pending.length)return;
+   try{
+    const pages=await api.readPages(pending.map(({op})=>op.title));
+    check(pages.length===pending.length,'Incomplete deferred verification batch');
+    for(let i=0;i<pending.length;i++){
+     const {op,revId}=pending[i],page=pages[i];
+     if(page.title!==op.title||!page.exists||page.revId!==revId||page.contentModel!==op.contentModel||page.text!==op.text||digest(page.text)!==op.sha256)throw new BwikiApiError('post-edit-verification-failed',{uncertain:true});
+    }
+   }catch(error){
+    for(const {op,revId} of pending)await checkpoint.record({title:op.title,status:'verification-failed',revId,sha256:op.sha256,code:error instanceof BwikiApiError?error.code:'publication-error',uncertain:true});
+    // The edit response was successful; do not replay it after a failed
+    // readback. A subsequent run must re-read the exact public revision.
+    throw new BwikiApiError(error instanceof BwikiApiError?error.code:'post-edit-verification-failed',{uncertain:true});
+   }
+   for(const {op,revId,backupFile} of pending){
+    edited++;await checkpoint.record({title:op.title,status:'verified',revId,sha256:op.sha256,backupFile});log('verified: '+op.title+' rev '+revId);
+   }
+   pending=[];pendingBytes=0;
+  }
   for(const {op,live,decision} of prepared){
    if(decision==='unchanged'){unchanged++;await checkpoint.record({title:op.title,status:'unchanged',revId:live.revId,sha256:op.sha256});continue;}
+   // Before the sixth committed edit (or large payload), read back all
+   // acknowledged edits in one bounded GET; each POST still uses live CAS.
+   if(pending.length&&(pending.length>=5||pendingBytes+op.bytes>4*1024*1024))await verifyPending();
    let backupFile;if(decision==='update')backupFile=await checkpoint.backup(op,live);
    await checkpoint.record({title:op.title,status:'pending',baselineRevId:live.revId,baselineSha256:live.exists?digest(live.text):null,sha256:op.sha256,backupFile});
    try{
-    const result=await api.editPage({title:op.title,text:op.text,baseline:live,contentModel:op.contentModel,summary:'NZM Wiki managed component release '+plan.version});
-    edited++;await checkpoint.record({title:op.title,status:result.status,revId:result.revId,sha256:op.sha256,backupFile});log(result.status+': '+op.title+' rev '+result.revId);
-   }catch(error){await checkpoint.record({title:op.title,status:'failed',code:error instanceof BwikiApiError?error.code:'publication-error',uncertain:error instanceof BwikiApiError&&error.uncertain});throw error;}
+    const result=await api.editPage({title:op.title,text:op.text,baseline:live,contentModel:op.contentModel,summary:'NZM Wiki managed component release '+plan.version,deferVerification:true});
+    check(result.status==='edited-unverified'&&result.title===op.title&&Number.isSafeInteger(result.revId)&&result.revId>0,'Deferred edit acknowledgement invalid');
+    await checkpoint.record({title:op.title,status:'edited-unverified',revId:result.revId,sha256:op.sha256,backupFile});
+    pending.push({op,revId:result.revId,backupFile});pendingBytes+=op.bytes;
+    log('acknowledged: '+op.title+' rev '+result.revId+' (verification pending)');
+   }catch(error){await checkpoint.record({title:op.title,status:'failed',code:error instanceof BwikiApiError?error.code:'publication-error',uncertain:true});throw error;}
   }
+  await verifyPending();
  }
  if(mode==='activate'){
   // Check pointer/homepage conflicts before the expensive verification and
   // re-read their baselines immediately before write; no pointer flip on failed staging.
   await baselines(activation);
   for(let i=0;i<stage.length;i+=MAX_BATCH)for(const {op,decision} of await baselines(stage.slice(i,i+MAX_BATCH)))check(decision==='unchanged','Activation prerequisite is not staged: '+op.title);
-  await apply(activation); // sorted pointer first, homepage last
+  for(const op of activation)await apply([op]); // verify pointer before homepage
   for(const {op,decision} of await baselines(activation))check(decision==='unchanged','Activation readback mismatch: '+op.title);
  }else{
   for(let i=0;i<stage.length;i+=batchSize){
@@ -162,17 +190,28 @@ async function main(){
  const cache=path.join(ROOT,'.cache'),resolveCache=value=>inside(cache,path.relative(cache,path.resolve(ROOT,value)));
  const planFile=resolveCache(args['--plan']);
  const publication=await loadPublication(planFile,mode);
- check(/^[a-f0-9]{40}$/.test(env.GITHUB_SHA||'')&&publication.plan.commit===env.GITHUB_SHA,'Publication plan is not the immutable calling main commit');
+ const expectedSource=env.BWIKI_RELEASE_SOURCE_SHA||env.GITHUB_SHA;
+ check(/^[a-f0-9]{40}$/.test(expectedSource||'')&&publication.plan.commit===expectedSource,'Publication plan is not the explicitly pinned immutable source commit');
  if(mode==='activate'){
   const response=await fetch('https://api.github.com/repos/EndlessFantasia/nzm-wiki/git/ref/heads/main',{headers:{Accept:'application/vnd.github+json','User-Agent':'NZM-Wiki-Build'},redirect:'error',signal:AbortSignal.timeout(20000)});
   if(!response.ok)throw new Error('Cannot verify current main before activation');
-  const ref=await response.json();check(ref.object?.sha===env.GITHUB_SHA,'Main advanced during staging; build the current commit and reuse verified staged resources');
+  const ref=await response.json(),current=ref.object?.sha;
+  check(/^[a-f0-9]{40}$/.test(current||''),'Cannot identify current main');
+  if(current!==expectedSource){
+   // Resume of a previously immutable plan may change the trusted deployment
+   // workflow only. Refuse activation if any project data or UI source changed.
+   const compared=await fetch(`https://api.github.com/repos/EndlessFantasia/nzm-wiki/compare/${expectedSource}...${current}`,{headers:{Accept:'application/vnd.github+json','User-Agent':'NZM-Wiki-Build'},redirect:'error',signal:AbortSignal.timeout(20000)});
+   if(!compared.ok)throw new Error('Cannot verify workflow-only changes before activation');
+   const comparison=await compared.json(),files=comparison.files;
+   check(comparison.status==='ahead'&&comparison.merge_base_commit?.sha===expectedSource&&comparison.total_commits<=20&&Array.isArray(files)&&files.length>0&&files.length<300&&files.every(file=>file.filename.startsWith('.github/workflows/')&&(!file.previous_filename||file.previous_filename.startsWith('.github/workflows/'))),'Main content advanced during staging; rebuild current source and reuse staged resources');
+   console.log('Current main differs from the pinned release only in deployment workflows; no website source changed.');
+  }
  }
  const previous=args['--previous-plan']?await readJson(resolveCache(args['--previous-plan'])):null;
  const approvals=args['--approved-replacements']?await readJson(resolveCache(args['--approved-replacements'])):null;
  check(mode!=='sandbox'||!approvals,'Sandbox cannot replace homepage or Sidebar');
  const checkpoint=await newCheckpoint(resolveCache(args['--checkpoint']||path.join(path.dirname(planFile),'publisher')),mode,publication.plan.version);
- const api=new BwikiApiClient({cookie:'SESSDATA='+env.BWIKI_SESSDATA,expectedUser:EXPECTED_USER,allowWrite:true,minIntervalMs:1200,maxPageBytes:MAX_PAGE});
+ const api=new BwikiApiClient({cookie:'SESSDATA='+env.BWIKI_SESSDATA,expectedUser:EXPECTED_USER,allowWrite:true,minIntervalMs:1800,maxPageBytes:MAX_PAGE});
  const result=await publish({api,publication,mode,previous,approvals,checkpoint,batchSize:args['--batch-size']?Number(args['--batch-size']):MAX_BATCH,maxBatches:args['--max-batches']?Number(args['--max-batches']):Infinity});
  console.log(JSON.stringify(result));if(!result.complete)process.exitCode=2;
 }
