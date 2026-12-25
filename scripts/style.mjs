@@ -81,7 +81,9 @@ const result=await postcss([tw({base:source,optimize:false})]).process(input,{fr
 const ast=scopeCss(result.css,globals);
 // esbuild extracts CSS Modules from real client components into the runtime
 // entry and split chunk CSS bundles. Native Wiki does not have Next's automatic
-// CSS chunk loader, so include every unique generated CSS bundle explicitly.
+// CSS chunk loader, so include every unique generated CSS bundle explicitly
+// without repeating identical rules, and guard against Quirks-mode ASCII
+// case-insensitive class collisions (live BWIKI has no <!DOCTYPE html>).
 const cssCandidates=[path.join(out,'assets/runtime.css')];
 const chunkDir=path.join(out,'assets/chunks');
 if(await fs.stat(chunkDir).catch(()=>null)){
@@ -90,16 +92,28 @@ if(await fs.stat(chunkDir).catch(()=>null)){
   }
 }
 const seenCss=new Set();
+const seenClasses=new Set();
+const lowerToCanonical=new Map();
 const moduleChunks=[];
 for(const cssFile of cssCandidates){
   if(!await fs.stat(cssFile).catch(()=>null))continue;
   const raw=await fs.readFile(cssFile,'utf8');
   if(!raw.trim()||seenCss.has(raw))continue;
   seenCss.add(raw);
+  const classes=[...new Set((raw.match(/\.[A-Za-z_][A-Za-z0-9_-]*/g)||[]).map(c=>c.slice(1)))];
+  if(classes.length&&classes.every(c=>seenClasses.has(c)))continue;
+  for(const c of classes){
+    seenClasses.add(c);
+    const lc=c.toLowerCase();
+    if(lowerToCanonical.has(lc)&&lowerToCanonical.get(lc)!==c){
+      throw new Error(`Quirks-mode case-insensitive CSS Module class collision: .${lowerToCanonical.get(lc)} vs .${c}`);
+    }
+    lowerToCanonical.set(lc,c);
+  }
   moduleChunks.push(scopeCss(raw,cssFile).toString());
 }
 const modules=moduleChunks.join('\n');
-if(modules)console.log(`Shared CSS Modules included (${moduleChunks.length} bundles): ${Buffer.byteLength(modules)} scoped bytes`);
+if(modules)console.log(`Shared CSS Modules included (${moduleChunks.length} bundles, ${seenClasses.size} unique classes): ${Buffer.byteLength(modules)} scoped bytes`);
 const katexPath=req.resolve('katex/dist/katex.min.css');
 const katexDir=path.dirname(katexPath);
 const math=scopeCss(await fs.readFile(katexPath,'utf8'),katexPath);

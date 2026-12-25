@@ -249,7 +249,11 @@ const browserPlugin={name:'nzm-browser-platform-adapters',setup(build){
 }};
 const weaponImageDimensions=loadWeaponImageDimensions(path.join(sourceDir,'public'));
 console.log("[weapon-images] "+Object.keys(weaponImageDimensions).length+" real image dimensions");
-const browserBuild=await esbuild.build({entryPoints:{runtime:path.join(runtimeDir,'main.tsx')},outdir:path.join(outDir,'assets'),absWorkingDir:sourceDir,bundle:true,splitting:true,format:'esm',platform:'browser',target:['es2020'],jsx:'automatic',minify:true,metafile:true,entryNames:'[name]',chunkNames:'chunks/[name]-[hash]',assetNames:'files/[name]-[hash]',tsconfig:path.join(sourceDir,'tsconfig.json'),nodePaths:[path.join(sourceDir,'node_modules')],plugins:[browserPlugin],define:{'process.env.NODE_ENV':'"production"','process.env.NEXT_PUBLIC_BASE_PATH':'""','process.env.NEXT_PUBLIC_SITE_VERSION':json(sha.slice(0,12)),'process.env.NEXT_PUBLIC_SITE_MODE':'"bwiki"','__NZM_WEAPON_IMAGE_DIMENSIONS__':json(weaponImageDimensions)},logLevel:'warning'});
+// Live BWIKI serves pages in Quirks Mode (no <!DOCTYPE html>), where CSS class
+// selectors are ASCII case-insensitive. Keep whitespace/syntax minification but
+// disable identifier minification so esbuild emits readable, file-scoped CSS
+// Module names (`talent_editor_header`, etc.) instead of colliding `.R`/`.r`.
+const browserBuild=await esbuild.build({entryPoints:{runtime:path.join(runtimeDir,'main.tsx')},outdir:path.join(outDir,'assets'),absWorkingDir:sourceDir,bundle:true,splitting:true,format:'esm',platform:'browser',target:['es2020'],jsx:'automatic',minifyWhitespace:true,minifySyntax:true,minifyIdentifiers:false,metafile:true,entryNames:'[name]',chunkNames:'chunks/[name]-[hash]',assetNames:'files/[name]-[hash]',tsconfig:path.join(sourceDir,'tsconfig.json'),nodePaths:[path.join(sourceDir,'node_modules')],plugins:[browserPlugin],define:{'process.env.NODE_ENV':'"production"','process.env.NEXT_PUBLIC_BASE_PATH':'""','process.env.NEXT_PUBLIC_SITE_VERSION':json(sha.slice(0,12)),'process.env.NEXT_PUBLIC_SITE_MODE':'"bwiki"','__NZM_WEAPON_IMAGE_DIMENSIONS__':json(weaponImageDimensions)},logLevel:'warning'});
 // Export native navigation from the exact business navigation data used by
 // the clean Next SiteShell, without loading or duplicating that giant shell.
 const navOut=path.join(temp,'navigation.mjs');
