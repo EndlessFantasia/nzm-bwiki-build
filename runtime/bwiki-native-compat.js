@@ -92,7 +92,15 @@
     if (document.querySelector('[data-nzm-preview-host]')) return;
     var widget = document.querySelector('#mw-content-text .nzm-widget[data-nzm-root]') || document.querySelector('.nzm-widget[data-nzm-root]');
     var content = document.querySelector('#content.container.mw-body') || document.querySelector('#content');
-    if (!widget || !content || document.querySelector('[data-nzm-bwiki-shell]')) return;
+    if (!widget || !content) return;
+    if (document.querySelector('[data-nzm-bwiki-shell]')) {
+      if (window.__NZM_BWIKI_SHELL__ && typeof window.__NZM_BWIKI_SHELL__.syncRoute === 'function') return;
+      // Upgrade stale shell mounted by a CDN-cached older MediaWiki:Common.js revision.
+      var stale = document.querySelectorAll('[data-nzm-bwiki-shell]');
+      for (var st = 0; st < stale.length; st++) {
+        if (stale[st].parentNode) stale[st].parentNode.removeChild(stale[st]);
+      }
+    }
 
     var routePath = widget.getAttribute('data-nzm-route') || '/';
     var isSandbox = widget.getAttribute('data-nzm-sandbox') === '1';
