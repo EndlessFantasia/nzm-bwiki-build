@@ -612,6 +612,7 @@ html[data-nzm-app-shell][data-nzm-show-native-chrome] body:has(#mw-content-text 
     margin-left: var(--nzm-host-sidebar-width, 184px) !important;
     width: calc(100% - var(--nzm-host-sidebar-width, 184px)) !important;
   }
+  html[data-nzm-app-shell] body:has(#mw-content-text .nzm-widget[data-nzm-root]) #content,
   html[data-nzm-app-shell] body:has(#mw-content-text .nzm-widget[data-nzm-root]) #content.container.mw-body {
     margin-left: var(--nzm-host-sidebar-width, 184px) !important;
     margin-right: 0 !important;
@@ -626,6 +627,7 @@ html[data-nzm-app-shell][data-nzm-show-native-chrome] body:has(#mw-content-text 
     overflow: hidden !important;
     scrollbar-gutter: auto !important;
   }
+  html[data-nzm-app-shell]:not([data-nzm-show-native-chrome]):has(#mw-content-text .nzm-widget[data-nzm-route="/"]) #content,
   html[data-nzm-app-shell]:not([data-nzm-show-native-chrome]):has(#mw-content-text .nzm-widget[data-nzm-route="/"]) #content.container.mw-body {
     height: calc(100dvh - var(--nzm-host-header-height, 56px)) !important;
     max-height: calc(100dvh - var(--nzm-host-header-height, 56px)) !important;
@@ -714,6 +716,29 @@ html.client-js #mw-content-text .nzm-widget[data-nzm-root]:not([data-nzm-mounted
 }
 @keyframes nzm-spin {
   to { transform: rotate(360deg); }
+}
+
+/* Non-blocking SPA navigation progress bar (sidebar & header stay permanently mounted). */
+.nzm-bwiki-progress {
+  position: fixed;
+  top: var(--nzm-host-header-height, 56px);
+  left: var(--nzm-host-sidebar-width, 0px);
+  right: 0;
+  height: 2px;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  background-size: 200% 100%;
+  transition: opacity 0.15s ease;
+}
+html[data-nzm-navigating="1"] .nzm-bwiki-progress {
+  opacity: 1;
+  animation: nzm-progress-slide 1s linear infinite;
+}
+@keyframes nzm-progress-slide {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
 }
 
 /* Optional first-party tracked PNG mask fallback. Extracted from pinned source; no game archives. */

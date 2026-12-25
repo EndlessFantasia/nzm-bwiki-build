@@ -184,7 +184,7 @@
       if (assetMap[path] && assetMap[path] !== assetParts[path][0]) throw new Error('NZM asset first part mismatch');
       assetMap[path] = assetParts[path][0];
     }
-    return { assetBase, assetMap, assetParts };
+    return { assetBase, assetMirrorBase: production.assetMirrorBase || MIRROR, assetMap, assetParts };
   }
   function mediaFallback(root) {
     root.addEventListener('error', event => {

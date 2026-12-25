@@ -229,6 +229,10 @@ const browserPlugin={name:'nzm-browser-platform-adapters',setup(build){
     if(!file.startsWith(sourceDir+path.sep)||file.includes(`${path.sep}node_modules${path.sep}`))return;
     let code=fs.readFileSync(file,'utf8');let changed=false;const id=relId(file);
     const adaptedJson=adaptDerivedJsonConsumer(id,code);if(adaptedJson!==null){code=adaptedJson;changed=true;}
+    if(code.includes('maskImage')&&code.includes('getAssetPath(')){
+      const rewritten=code.replace(/import\s*\{([^}]*)\bgetAssetPath\b([^}]*)\}\s*from\s*["']@\/lib\/path["']/,'import {$1getAssetPath, getCorsAssetPath$2} from "@/lib/path"').replace(/(maskImage\s*(?:=|:)\s*`url\("\$\{)getAssetPath\(/g,'$1getCorsAssetPath(');
+      if(rewritten!==code){code=rewritten;changed=true;}
+    }
     if(id==='components/SearchPalette.tsx'){
       const stripped=code.replace(/^\s*\{[^\n]*path:\s*["']\/records["'][^\n]*\}\s*,?\r?\n/m,'');
       if(stripped!==code){code=stripped;changed=true;}

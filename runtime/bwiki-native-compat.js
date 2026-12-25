@@ -89,8 +89,9 @@
   }
 
   function install() {
-    var widget = document.querySelector('#mw-content-text .nzm-widget[data-nzm-root]');
-    var content = document.querySelector('#content.container.mw-body');
+    if (document.querySelector('[data-nzm-preview-host]')) return;
+    var widget = document.querySelector('#mw-content-text .nzm-widget[data-nzm-root]') || document.querySelector('.nzm-widget[data-nzm-root]');
+    var content = document.querySelector('#content.container.mw-body') || document.querySelector('#content');
     if (!widget || !content || document.querySelector('[data-nzm-bwiki-shell]')) return;
 
     var routePath = widget.getAttribute('data-nzm-route') || '/';
@@ -145,39 +146,52 @@
     }
     allItems = allItems.concat(NAV.footer);
 
-    var matched = null;
-    var bestLen = -1;
-    var normRoute = routePath;
-    if (normRoute.indexOf('/enemies/td') === 0 || normRoute.indexOf('/weapons/td') === 0 || normRoute.indexOf('/traps') === 0) normRoute = '/tower-defense' + normRoute;
-    else if (normRoute.indexOf('/enemies') === 0) normRoute = '/bosses' + normRoute.slice(8);
-    else if (normRoute.indexOf('/guides/season-talents') === 0) normRoute = '/season-talents' + normRoute.slice(22);
-    else if (normRoute.indexOf('/cards') === 0) normRoute = '/overlimit' + normRoute.slice(6);
-    for (var i = 0; i < allItems.length; i++) {
-      var it = allItems[i];
-      if (normRoute === it.path || normRoute.indexOf(it.path + '/') === 0) {
-        if (it.path.length > bestLen) {
-          matched = it;
-          bestLen = it.path.length;
+    function resolveNavState(pathValue, explicitTitle) {
+      var matched = null;
+      var bestLen = -1;
+      var normRoute = pathValue || '/';
+      if (normRoute.indexOf('/enemies/td') === 0 || normRoute.indexOf('/weapons/td') === 0 || normRoute.indexOf('/traps') === 0) normRoute = '/tower-defense' + normRoute;
+      else if (normRoute.indexOf('/enemies') === 0) normRoute = '/bosses' + normRoute.slice(8);
+      else if (normRoute.indexOf('/guides/season-talents') === 0) normRoute = '/season-talents' + normRoute.slice(22);
+      else if (normRoute.indexOf('/cards') === 0) normRoute = '/overlimit' + normRoute.slice(6);
+      for (var i = 0; i < allItems.length; i++) {
+        var it = allItems[i];
+        if (normRoute === it.path || normRoute.indexOf(it.path + '/') === 0) {
+          if (it.path.length > bestLen) {
+            matched = it;
+            bestLen = it.path.length;
+          }
         }
       }
+      var activeId = matched ? matched.id : null;
+      var sectionLabel = null;
+      for (var si = 0; si < NAV.sections.length; si++) {
+        var secItems = NAV.sections[si].items;
+        for (var sj = 0; sj < secItems.length; sj++) {
+          if (secItems[sj].id === activeId) sectionLabel = NAV.sections[si].label;
+        }
+      }
+      var contextLabel = matched ? matched.label : (pathValue === '/' ? '首页' : (explicitTitle || currentWikiTitle()));
+      var isDetailPage = !!(matched && normRoute !== matched.path);
+      return {
+        matched: matched,
+        activeId: activeId,
+        sectionLabel: sectionLabel,
+        contextLabel: contextLabel,
+        isDetailPage: isDetailPage
+      };
     }
 
-    var activeId = matched ? matched.id : null;
-    var sectionLabel = null;
-    for (var si = 0; si < NAV.sections.length; si++) {
-      var secItems = NAV.sections[si].items;
-      for (var sj = 0; sj < secItems.length; sj++) {
-        if (secItems[sj].id === activeId) sectionLabel = NAV.sections[si].label;
-      }
-    }
-    var contextLabel = matched ? matched.label : (routePath === '/' ? '首页' : currentWikiTitle());
-    var isDetailPage = !!(matched && normRoute !== matched.path);
+    var navLinks = {};
+    var initialNav = resolveNavState(routePath, null);
 
     function navLink(item) {
       var a = make('a', 'nzm-bwiki-nav-item');
       a.href = prefix + encodeURIComponent(item.title);
-      if (activeId === item.id) a.setAttribute('aria-current', 'page');
+      a.setAttribute('data-nzm-nav-id', item.id);
+      if (initialNav.activeId === item.id) a.setAttribute('aria-current', 'page');
       a.appendChild(make('span', '', item.label));
+      navLinks[item.id] = a;
       return a;
     }
 
@@ -244,8 +258,10 @@
       platPanel.appendChild(platLink('登录 B 站账号', 'https://passport.bilibili.com/login?gourl=' + encodeURIComponent(location.href)));
     }
     platPanel.appendChild(make('div', 'nzm-bwiki-platform-sep'));
-    platPanel.appendChild(platLink('编辑此页', '/nzwl/index.php?title=' + encTitle + '&action=edit'));
-    platPanel.appendChild(platLink('页面历史', '/nzwl/index.php?title=' + encTitle + '&action=history'));
+    var editPageLink = platLink('编辑此页', '/nzwl/index.php?title=' + encTitle + '&action=edit');
+    var historyPageLink = platLink('页面历史', '/nzwl/index.php?title=' + encTitle + '&action=history');
+    platPanel.appendChild(editPageLink);
+    platPanel.appendChild(historyPageLink);
     platPanel.appendChild(platLink('最近更改', '/nzwl/Special:%E6%9C%80%E8%BF%91%E6%9B%B4%E6%94%B9'));
     platPanel.appendChild(platLink('特殊页面', '/nzwl/Special:%E7%89%B9%E6%AE%8A%E9%A1%B5%E9%9D%A2'));
     platPanel.appendChild(make('div', 'nzm-bwiki-platform-sep'));
@@ -276,26 +292,32 @@
     var headerInner = make('div', 'nzm-bwiki-header-inner');
 
     var mobileBrand = make('div', 'nzm-bwiki-mobile-brand');
-    if (isDetailPage && matched) {
-      var backLink = make('a', 'nzm-bwiki-tool');
-      backLink.href = prefix + encodeURIComponent(matched.title);
-      backLink.setAttribute('aria-label', '返回' + matched.label);
-      backLink.appendChild(svgIcon('back'));
-      mobileBrand.appendChild(backLink);
-    } else {
-      mobileBrand.appendChild(buildBrand(isPreview, isSandbox));
-    }
     headerInner.appendChild(mobileBrand);
 
     var ctx = make('div', 'nzm-bwiki-header-context');
-    if (sectionLabel) {
-      ctx.appendChild(make('span', '', sectionLabel));
-      var sep = make('span', '', '/');
-      sep.setAttribute('aria-hidden', 'true');
-      ctx.appendChild(sep);
-    }
-    ctx.appendChild(make('strong', '', contextLabel));
     headerInner.appendChild(ctx);
+
+    function renderHeaderState(state) {
+      clearChildren(mobileBrand);
+      if (state.isDetailPage && state.matched) {
+        var backLink = make('a', 'nzm-bwiki-tool');
+        backLink.href = prefix + encodeURIComponent(state.matched.title);
+        backLink.setAttribute('aria-label', '返回' + state.matched.label);
+        backLink.appendChild(svgIcon('back'));
+        mobileBrand.appendChild(backLink);
+      } else {
+        mobileBrand.appendChild(buildBrand(isPreview, isSandbox));
+      }
+      clearChildren(ctx);
+      if (state.sectionLabel) {
+        ctx.appendChild(make('span', '', state.sectionLabel));
+        var sep = make('span', '', '/');
+        sep.setAttribute('aria-hidden', 'true');
+        ctx.appendChild(sep);
+      }
+      ctx.appendChild(make('strong', '', state.contextLabel));
+    }
+    renderHeaderState(initialNav);
 
     var tools = make('div', 'nzm-bwiki-header-tools');
     function makeToolBtn(kind, label, tip) {
@@ -466,12 +488,13 @@
       }
     }, true);
 
-    /* 4. Legal Bilibili filing footer on homepage (exact match to preview-host.mjs) */
+    /* 4. Legal Bilibili filing footer on homepage (toggled dynamically on SPA nav) */
     var filingEl = null;
-    if (!isPreview && routePath === '/' && !document.querySelector('[data-bwiki-preview-filing]')) {
+    if (!isPreview && !document.querySelector('[data-bwiki-preview-filing]')) {
       filingEl = make('footer', 'nzm-bwiki-filing');
       filingEl.setAttribute('data-nzm-bwiki-shell', 'filing');
       filingEl.setAttribute('data-nzm-home-filing', '1');
+      filingEl.hidden = (routePath !== '/');
 
       var row1 = make('div', 'nzm-bwiki-filing-row');
       var logoA = make('a', 'nzm-bwiki-filing-logo');
@@ -503,13 +526,44 @@
       filingEl.appendChild(row2);
     }
 
+    var progressBar = make('div', 'nzm-bwiki-progress');
+    progressBar.setAttribute('data-nzm-bwiki-shell', 'progress');
+    progressBar.setAttribute('aria-hidden', 'true');
+
+    window.__NZM_BWIKI_SHELL__ = {
+      syncRoute: function (nextPath, nextTitle) {
+        var state = resolveNavState(nextPath, nextTitle);
+        for (var id in navLinks) {
+          if (Object.prototype.hasOwnProperty.call(navLinks, id)) {
+            if (state.activeId === id) navLinks[id].setAttribute('aria-current', 'page');
+            else navLinks[id].removeAttribute('aria-current');
+          }
+        }
+        renderHeaderState(state);
+        if (filingEl) filingEl.hidden = (nextPath !== '/');
+        menuToggle.setAttribute('aria-expanded', 'false');
+        sidebar.removeAttribute('data-open');
+        closeFallback();
+        var wikiT = nextTitle || (nextPath === '/' ? '首页' : currentWikiTitle());
+        var encT = encodeURIComponent(wikiT);
+        editPageLink.href = '/nzwl/index.php?title=' + encT + '&action=edit';
+        historyPageLink.href = '/nzwl/index.php?title=' + encT + '&action=history';
+        try {
+          document.title = (nextPath === '/' ? '逆战未来WIKI_BWIKI_哔哩哔哩' : (wikiT + ' - 逆战未来WIKI_BWIKI_哔哩哔哩'));
+        } catch (e) {}
+      }
+    };
+
     /* Mount cleanly onto document.body and activate app-shell mode */
+    document.body.insertBefore(progressBar, document.body.firstChild);
     document.body.insertBefore(header, document.body.firstChild);
     document.body.insertBefore(sidebar, document.body.firstChild);
     document.body.appendChild(searchPanel);
     if (filingEl) document.body.appendChild(filingEl);
     document.documentElement.setAttribute('data-nzm-app-shell', '1');
   }
+
+  window.__NZM_BWIKI_INSTALL_SHELL__ = install;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', install, { once: true });

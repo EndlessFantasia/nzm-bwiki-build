@@ -151,7 +151,14 @@ const suffix=`
  .nzm-widget:has(.home-page) { height:auto; overflow:visible; }
  .nzm-widget .home-page { height:auto; min-height:calc(100dvh - var(--site-header-height)); overflow:visible; }
 }`;
-const css=ast.toString()+'\n'+math.toString()+'\n'+geistFaces+'\n'+modules+'\n'+suffix;
+// Redundant custom UI shell CSS scoped strictly to html[data-nzm-app-shell] so
+// preview-host.mjs is untouched, while live BWIKI still renders full custom UI
+// even if ResourceLoader (MediaWiki:Common.css) is delayed or throttled (514).
+const compatRaw=await fs.readFile(path.join(root,'runtime/bwiki-native-compat.css'),'utf8');
+const compatFallback=compatRaw
+  .replaceAll('html:has(#mw-content-text','html[data-nzm-app-shell]:has(#mw-content-text')
+  .replace(/(^|[\n,{]\s*)body:has\(#mw-content-text/gm,'$1html[data-nzm-app-shell] body:has(#mw-content-text');
+const css=ast.toString()+'\n'+math.toString()+'\n'+geistFaces+'\n'+modules+'\n'+suffix+'\n'+compatFallback;
 await fs.writeFile(path.join(out,'assets/site.css'),css);
 console.log('Scoped original Tailwind + KaTeX CSS: '+Buffer.byteLength(css)+' bytes');
 
