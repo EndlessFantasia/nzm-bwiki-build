@@ -148,7 +148,10 @@
     var matched = null;
     var bestLen = -1;
     var normRoute = routePath;
-    if (normRoute.indexOf('/enemies') === 0) normRoute = '/bosses' + normRoute.slice(8);
+    if (normRoute.indexOf('/enemies/td') === 0 || normRoute.indexOf('/weapons/td') === 0 || normRoute.indexOf('/traps') === 0) normRoute = '/tower-defense' + normRoute;
+    else if (normRoute.indexOf('/enemies') === 0) normRoute = '/bosses' + normRoute.slice(8);
+    else if (normRoute.indexOf('/guides/season-talents') === 0) normRoute = '/season-talents' + normRoute.slice(22);
+    else if (normRoute.indexOf('/cards') === 0) normRoute = '/overlimit' + normRoute.slice(6);
     for (var i = 0; i < allItems.length; i++) {
       var it = allItems[i];
       if (normRoute === it.path || normRoute.indexOf(it.path + '/') === 0) {

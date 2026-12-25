@@ -2,6 +2,7 @@ import {canonicalWikiJson} from './bwiki-wikitext.mjs';
 import {NATIVE_UI_MODELS,NATIVE_UI_TITLES} from './bwiki-native-ui.mjs';
 import crypto from 'node:crypto';
 export const POINTER='MediaWiki:NZM/ActiveRelease.json';
+export const ADOPTABLE_SYSTEM_TITLES=new Set([...NATIVE_UI_TITLES,'MediaWiki:Sidebar','MediaWiki:NZM/Loader.js','Widget:NZM']);
 const INDEX_PREFIX='MediaWiki:NZM/index/';
 const MAX_BYTES=1024*1024;
 const HEX=/^[a-f0-9]{64}$/;
@@ -77,14 +78,25 @@ export function pointerWithIndex(pointer,artifact){
  check(artifact.index.version===pointer.version&&artifact.index.commit===pointer.commit&&artifact.index.pointerBaseSha256===pointerBaseSha256(pointer),'Managed index points to another release');
  return {...basePointer(pointer),managedIndex:{url:artifact.url,sha256:artifact.sha256,version:pointer.version,commit:pointer.commit}};
 }
-export function bootstrapIndex(plan,records,activeBaseline){
+export function bootstrapIndex(plan,records,activeBaseline,{liveOverrides}={}){
  const ops=planOps(plan),pointerOp=plan.operations.find(o=>o.title===POINTER);
  check(activeBaseline?.exists===true&&activeBaseline.title===POINTER&&activeBaseline.contentModel==='json'&&sha256(activeBaseline.text)===pointerOp.sha256,'Active pointer differs from verified first release');
  const pointer=JSON.parse(activeBaseline.text);validatePointer(pointer);
  check(!pointer.managedIndex&&pointer.version===plan.version&&pointer.commit===plan.commit,'Bootstrap allowed only on exact first unindexed release');
- const confirmed=verifyCheckpoint(records,plan,{requireComplete:true,expectedTitles:[...ops.keys(),POINTER]});
+ const overrides=liveOverrides instanceof Map?liveOverrides:new Map();
+ for(const [title,live] of overrides){
+  check(ADOPTABLE_SYSTEM_TITLES.has(title)&&ops.has(title),'Live bootstrap override limited to owned system titles: '+title);
+  check(live?.exists===true&&live.title===title&&live.contentModel===ops.get(title).contentModel&&typeof live.text==='string'&&Number.isSafeInteger(live.revId)&&live.revId>0,'Invalid live override for '+title);
+ }
+ const expectedTitles=[...[...ops.keys()].filter(t=>!overrides.has(t)),POINTER];
+ const confirmed=verifyCheckpoint(records,plan,{requireComplete:true,expectedTitles});
  check(activeBaseline.revId===confirmed.get(POINTER),'Active pointer changed after checkpoint');
- const artifact=indexArtifact([...ops.values()].map(op=>entry(op,confirmed.get(op.title),plan)),pointer);
+ const rows=[...ops.values()].map(op=>{
+  const live=overrides.get(op.title);
+  if(live)return {title:op.title,model:live.contentModel,sha256:sha256(live.text),revId:live.revId,source:plan.commit,version:plan.version};
+  return entry(op,confirmed.get(op.title),plan);
+ });
+ const artifact=indexArtifact(rows,pointer);
  return {artifact,pointer:pointerWithIndex(pointer,artifact),pointerBaseline:activeBaseline};
 }
 export function validateActiveIndex(pointerBaseline,indexBaseline){
@@ -123,12 +135,16 @@ export function diffManagedPlan(plan,active){
  // history is an explicit conflict, never silently overwritten.
  return {unchanged,changed,added,retired,work:[...added,...changed].sort((a,b)=>[...plan.operations].findIndex(o=>o.title===a.op.title)-[...plan.operations].findIndex(o=>o.title===b.op.title)),previous:active.index.entries.map(e=>({title:e.title,sha256:e.sha256,contentModel:e.model,revId:e.revId}))};
 }
-export function classifyDeltaLive(item,live){
+export function classifyDeltaLive(item,live,{adoptSystemTitles=false}={}){
  const {op,prior}=item;
  check(live?.title===op.title&&typeof live.exists==='boolean','Exact live title required');
  if(!live.exists){check(!prior,'Managed page unexpectedly missing: '+op.title);return 'create';}
  check(live.contentModel===op.contentModel&&typeof live.text==='string'&&Number.isSafeInteger(live.revId),'Live model/revision mismatch: '+op.title);
  const hash=sha256(live.text);if(hash===op.sha256)return 'unchanged';
+ if(adoptSystemTitles&&ADOPTABLE_SYSTEM_TITLES.has(op.title)){
+  check(!immutable(op.title),'Immutable resource cannot be updated: '+op.title);
+  return 'update';
+ }
  check(prior&&prior.sha256===hash&&prior.model===live.contentModel&&prior.revId===live.revId,'Unmanaged/concurrently changed title: '+op.title);
  check(!immutable(op.title),'Immutable resource cannot be updated: '+op.title);
  return 'update';

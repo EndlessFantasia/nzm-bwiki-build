@@ -59,6 +59,16 @@ assert.deepEqual([...new Set(reads.filter(t=>NATIVE_UI_TITLES.includes(t)))],['M
 put('MediaWiki:Common.css','human CSS edit','css');writes.length=0;
 await assert.rejects(publishIncremental({api,publication:D,checkpoint,log:()=>{}}),/concurrently changed title/);
 assert.equal(writes.length,0);
+const dry=await publishIncremental({api,publication:D,checkpoint,log:()=>{},dryRun:true});
+assert.equal(dry.status,'dry-run');assert.equal(dry.changed,1);assert.deepEqual(dry.changedTitles,['MediaWiki:Common.css']);assert.equal(writes.length,0);
+await publishIncremental({api,publication:D,checkpoint,log:()=>{},adoptSystemTitles:true});
+assert.deepEqual(writes.filter(t=>NATIVE_UI_TITLES.includes(t)),['MediaWiki:Common.css']);
+const E=make('v5','e'.repeat(40),D.ops.filter(o=>NATIVE_UI_TITLES.includes(o.title)));
+E.ops[E.ops.findIndex(o=>o.title==='Weapons')]=op('Weapons','stage-routes','wikitext',marker+'{{#widget:NZM|route=/weapons}}<!-- v5 -->');
+E.plan.operations=E.ops;
+put('Weapons','human route edit','wikitext');writes.length=0;
+await assert.rejects(publishIncremental({api,publication:E,checkpoint,log:()=>{},adoptSystemTitles:true}),/concurrently changed title/);
+assert.equal(writes.length,0);
 await assert.rejects(publishIncremental({api,publication:old,checkpoint,log:()=>{}}),/cannot be silently dropped/);
 // Bootstrap extension tests use an isolated mock artifact; no real site edits.
 const cache=path.join(root,'.cache');await fs.mkdir(cache,{recursive:true});

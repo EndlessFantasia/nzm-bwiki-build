@@ -4,7 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {BwikiApiClient,BwikiApiError} from './bwiki-api.mjs';
 import {loadPublication,newCheckpoint} from './bwiki-publish.mjs';
-import {POINTER,sha256,bootstrapIndex,loadActiveIndex,diffManagedPlan,classifyDeltaLive,completeDeltaIndex,pointerWithIndex,pointerBaseSha256} from './bwiki-managed-index.mjs';
+import {POINTER,ADOPTABLE_SYSTEM_TITLES,sha256,bootstrapIndex,loadActiveIndex,diffManagedPlan,classifyDeltaLive,completeDeltaIndex,pointerWithIndex,pointerBaseSha256} from './bwiki-managed-index.mjs';
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const UID='3494356482787443';
 const check=(x,m)=>{if(!x)throw new Error(m);};
@@ -99,7 +99,7 @@ async function activate(api,baseline,pointer,checkpoint,recovery){
  const result=await writeVerified(api,{title:POINTER,text,contentModel:'json',baseline:fresh,summary:'NZM Wiki activate verified incremental release '+pointer.version},{checkpoint,recovery});
  await checkpoint.record({title:POINTER,status:'verified',revId:result.revId,sha256:sha256(text),backupFile});return result.revId;
 }
-export async function bootstrapManagedIndex({api,publication,records,checkpoint,recovery}){
+export async function bootstrapManagedIndex({api,publication,records,checkpoint,recovery,adoptSystemTitles=false}){
  const live=await api.readPage(POINTER);
  // If bootstrap pointer POST committed but the response/readback timed out,
  // resume as a read-only exact verification rather than creating a new index.
@@ -109,13 +109,21 @@ export async function bootstrapManagedIndex({api,publication,records,checkpoint,
   await checkpoint.record({status:'complete',pointerRevId:active.pointerBaseline.revId,indexSha256:active.pointer.managedIndex.sha256});
   return {status:'already-bootstrapped',pointerRevId:active.pointerBaseline.revId,indexSha256:active.pointer.managedIndex.sha256};
  }
- const prepared=bootstrapIndex(publication.plan,records,live);
+ const liveOverrides=new Map();
+ if(adoptSystemTitles){
+  const systemTitles=publication.ops.map(o=>o.title).filter(t=>ADOPTABLE_SYSTEM_TITLES.has(t));
+  if(systemTitles.length){
+   const livePages=await api.readPages(systemTitles);
+   for(const page of livePages)if(page?.exists)liveOverrides.set(page.title,page);
+  }
+ }
+ const prepared=bootstrapIndex(publication.plan,records,live,{liveOverrides});
  await immutableIndex(api,prepared.artifact,checkpoint,recovery);
  const revId=await activate(api,live,prepared.pointer,checkpoint,recovery);
  await checkpoint.record({status:'complete',pointerRevId:revId,indexSha256:prepared.artifact.sha256});
- return {status:'bootstrapped',pointerRevId:revId,indexSha256:prepared.artifact.sha256};
+ return {status:'bootstrapped',pointerRevId:revId,indexSha256:prepared.artifact.sha256,adoptedSystemTitles:[...liveOverrides.keys()]};
 }
-export async function publishIncremental({api,publication,checkpoint,assertSource=async()=>{},log=console.log,recovery}){
+export async function publishIncremental({api,publication,checkpoint,assertSource=async()=>{},log=console.log,recovery,dryRun=false,adoptSystemTitles=false}){
  const active=await loadActiveIndex(api),{plan,ops}=publication;
  const delta=diffManagedPlan(plan,active),byTitle=new Map(ops.map(op=>[op.title,op]));
  const pointerOp=byTitle.get(POINTER);check(pointerOp&&sha256(pointerOp.text)===pointerOp.sha256,'Exact desired pointer unavailable');
@@ -123,6 +131,9 @@ export async function publishIncremental({api,publication,checkpoint,assertSourc
  check(targetPointer.version===plan.version&&targetPointer.commit===plan.commit&&!targetPointer.managedIndex,'Desired pointer invalid');
  const counts={added:delta.added.length,changed:delta.changed.length,unchanged:delta.unchanged.length,retired:delta.retired.length};
  log('Managed delta: '+JSON.stringify(counts));
+ if(dryRun){
+  return {status:'dry-run',...counts,addedTitles:delta.added.map(i=>i.op.title),changedTitles:delta.changed.map(i=>i.op.title),retiredTitles:delta.retired.map(e=>e.title)};
+ }
  // Re-running an already activated pinned plan must not produce a fresh
  // managed index or pointer revision. Confirm exact pointer manifest binding.
  if(!delta.work.length&&!delta.retired.length&&active.pointer.version===plan.version&&active.pointer.commit===plan.commit&&active.index.pointerBaseSha256===pointerBaseSha256(targetPointer)){
@@ -142,7 +153,7 @@ export async function publishIncremental({api,publication,checkpoint,assertSourc
   // serialize deploy jobs; CAS is the final protection against stale writers.
   await readFreshPointer(api,active.pointerBaseline);
   const livePages=await api.readPages(group.map(item=>item.op.title));
-  const decisions=group.map((item,j)=>({item,live:livePages[j],decision:classifyDeltaLive(item,livePages[j])}));
+  const decisions=group.map((item,j)=>({item,live:livePages[j],decision:classifyDeltaLive(item,livePages[j],{adoptSystemTitles})}));
   // All candidates in this group must classify successfully before any write.
   for(const {item:{op},live,decision} of decisions){
    let revId=live.revId,backupFile;
@@ -172,8 +183,18 @@ export async function publishIncremental({api,publication,checkpoint,assertSourc
 }
 function args(argv){
  const out={verified:[]};
- for(let i=0;i<argv.length;){const key=argv[i++];if(key==='--bootstrap'){check(!out.bootstrap,'Duplicate bootstrap');out.bootstrap=true;continue;}const value=argv[i++];check(value&&['--plan','--checkpoint','--verified-checkpoint'].includes(key),'Invalid incremental argument');if(key==='--verified-checkpoint')out.verified.push(value);else {check(!out[key],'Duplicate argument');out[key]=value;}}
- check(out['--plan']&&out['--checkpoint'],'Required --plan and --checkpoint');check(out.bootstrap?out.verified.length>0:out.verified.length===0,'Verified checkpoints only with explicit --bootstrap');return out;
+ for(let i=0;i<argv.length;){
+  const key=argv[i++];
+  if(key==='--bootstrap'){check(!out.bootstrap,'Duplicate bootstrap');out.bootstrap=true;continue;}
+  if(key==='--dry-run'){check(!out.dryRun,'Duplicate dry-run');out.dryRun=true;continue;}
+  if(key==='--adopt-system-ui'){check(!out.adoptSystemTitles,'Duplicate adopt-system-ui');out.adoptSystemTitles=true;continue;}
+  const value=argv[i++];check(value&&['--plan','--checkpoint','--verified-checkpoint'].includes(key),'Invalid incremental argument');
+  if(key==='--verified-checkpoint')out.verified.push(value);else {check(!out[key],'Duplicate argument');out[key]=value;}
+ }
+ check(out['--plan']&&out['--checkpoint'],'Required --plan and --checkpoint');
+ check(!(out.bootstrap&&out.dryRun),'Cannot combine --bootstrap and --dry-run');
+ check(out.bootstrap?out.verified.length>0:out.verified.length===0,'Verified checkpoints only with explicit --bootstrap');
+ return out;
 }
 function cachePath(value){
  const cache=path.join(ROOT,'.cache'),target=path.resolve(ROOT,value),r=path.relative(cache,target);
@@ -181,7 +202,9 @@ function cachePath(value){
  return target;
 }
 async function assertCurrentSource(commit){
- const response=await fetch('https://api.github.com/repos/EndlessFantasia/nzm-wiki/git/ref/heads/main',{headers:{Accept:'application/vnd.github+json','User-Agent':'NZM-Wiki-Build'},redirect:'error',signal:AbortSignal.timeout(20000)});
+ const headers={Accept:'application/vnd.github+json','User-Agent':'NZM-Wiki-Build'};
+ if(process.env.GITHUB_TOKEN)headers.Authorization='Bearer '+process.env.GITHUB_TOKEN;
+ const response=await fetch('https://api.github.com/repos/EndlessFantasia/nzm-wiki/git/ref/heads/main',{headers,redirect:'error',signal:AbortSignal.timeout(20000)});
  check(response.ok,'Cannot confirm source main head; stop before activation');
  const info=await response.json();check(info.object?.sha===commit,'Main content advanced during deployment; do not activate stale release');
 }
@@ -189,21 +212,23 @@ async function main(){
  const a=args(process.argv.slice(2)),env=process.env;
  const actions=env.GITHUB_ACTIONS==='true'&&env.CI==='true'&&env.GITHUB_REF==='refs/heads/main'&&env.BWIKI_PROTECTED_DEPLOY==='1';
  const bootstrapLocal=a.bootstrap&&env.BWIKI_LOCAL_DEPLOY==='1'&&!env.CI&&!env.GITHUB_ACTIONS&&!env.GITHUB_REF;
- check(actions||bootstrapLocal,'Protected Actions or explicit one-time local bootstrap required');
+ const dryRunLocal=a.dryRun&&env.BWIKI_LOCAL_DEPLOY==='1'&&!env.CI&&!env.GITHUB_ACTIONS&&!env.GITHUB_REF;
+ check(actions||bootstrapLocal||dryRunLocal,'Protected Actions or explicit one-time local bootstrap/dry-run required');
  check(env.BWIKI_SESSDATA,'Missing authorized session');
  const checkpointDir=cachePath(a['--checkpoint']);await fs.mkdir(checkpointDir,{recursive:true});
  try{
   const publication=await loadPublication(cachePath(a['--plan']),'stage'),plan=publication.plan;
   check(/^[a-f0-9]{40}$/.test(env.BWIKI_RELEASE_SOURCE_SHA||'')&&plan.commit===env.BWIKI_RELEASE_SOURCE_SHA,'Release source must match explicitly pinned commit');
   const checkpoint=await newCheckpoint(checkpointDir,a.bootstrap?'activate':'stage',plan.version);
-  const api=new BwikiApiClient({cookie:'SESSDATA='+env.BWIKI_SESSDATA,expectedUser:UID,allowWrite:true,allowLocalWrite:bootstrapLocal,minIntervalMs:2500,maxPageBytes:2*1024*1024-1});
-  const identity=await api.authenticate();check(identity.name===UID&&['edit','editinterface','createpage'].every(r=>identity.rights.includes(r)),'Intended publisher lacks permissions');
+  const allowWrite=!a.dryRun;
+  const api=new BwikiApiClient({cookie:'SESSDATA='+env.BWIKI_SESSDATA,expectedUser:UID,allowWrite,allowLocalWrite:bootstrapLocal,minIntervalMs:2500,maxPageBytes:2*1024*1024-1});
+  const identity=await api.authenticate();check(identity.name===UID&&(!allowWrite||['edit','editinterface','createpage'].every(r=>identity.rights.includes(r))),'Intended publisher lacks permissions');
   let result;
   if(a.bootstrap){
    const records=[];
    for(const filename of a.verified){const text=await fs.readFile(cachePath(filename),'utf8');for(const line of text.split(/\r?\n/).filter(Boolean))records.push(JSON.parse(line));}
-   result=await bootstrapManagedIndex({api,publication,records,checkpoint});
-  }else result=await publishIncremental({api,publication,checkpoint,assertSource:assertCurrentSource});
+   result=await bootstrapManagedIndex({api,publication,records,checkpoint,adoptSystemTitles:!!a.adoptSystemTitles});
+  }else result=await publishIncremental({api,publication,checkpoint,assertSource:assertCurrentSource,dryRun:!!a.dryRun,adoptSystemTitles:!!a.adoptSystemTitles});
   console.log(JSON.stringify(result));
  }catch(error){
   // Public-safe diagnostics only; never save response/body/session/headers.
