@@ -53,7 +53,7 @@ async function writeVerified(api,fields,{checkpoint,recovery={}}={}){
     failure=new BwikiApiError('transport-or-invalid-json',{uncertain:true});
    }catch(error){if(!recoverable(error))throw error;failure=uncertain(error);}
   }catch(error){
-   if(!recoverable(error)&&!(hadAmbiguous&&error instanceof BwikiApiError&&error.code==='editconflict'))throw error;
+   if(!recoverable(error)&&!(hadAmbiguous&&error instanceof BwikiApiError&&(error.code==='editconflict'||error.code==='articleexists')))throw error;
    failure=error;
   }
   hadAmbiguous ||= !!failure.uncertain;
@@ -73,7 +73,7 @@ async function writeVerified(api,fields,{checkpoint,recovery={}}={}){
    // read may lag; never repeat that POST. With unknown/failed-before-commit
    // response, fresh exact CAS baseline permits another attempt safely.
    if(acks!==null){failure=new BwikiApiError('transport-or-invalid-json',{uncertain:true});continue;}
-   if(failure.code==='editconflict')throw failure;
+   if(failure.code==='editconflict'||failure.code==='articleexists')throw failure;
    baseline=live;safeRetry=true;
    await checkpoint?.record({title:fields.title,status:'recovery-baseline-confirmed',baselineRevId:baseline.revId,sha256:sha256(fields.text)});
    break;
@@ -221,7 +221,7 @@ async function main(){
   check(/^[a-f0-9]{40}$/.test(env.BWIKI_RELEASE_SOURCE_SHA||'')&&plan.commit===env.BWIKI_RELEASE_SOURCE_SHA,'Release source must match explicitly pinned commit');
   const checkpoint=await newCheckpoint(checkpointDir,a.bootstrap?'activate':'stage',plan.version);
   const allowWrite=!a.dryRun;
-  const api=new BwikiApiClient({cookie:'SESSDATA='+env.BWIKI_SESSDATA,expectedUser:UID,allowWrite,allowLocalWrite:bootstrapLocal,minIntervalMs:2500,maxPageBytes:2*1024*1024-1});
+  const api=new BwikiApiClient({cookie:'SESSDATA='+env.BWIKI_SESSDATA,expectedUser:UID,allowWrite,allowLocalWrite:bootstrapLocal,minIntervalMs:2500,timeoutMs:60000,maxPageBytes:2*1024*1024-1});
   const identity=await api.authenticate();check(identity.name===UID&&(!allowWrite||['edit','editinterface','createpage'].every(r=>identity.rights.includes(r))),'Intended publisher lacks permissions');
   let result;
   if(a.bootstrap){

@@ -83,12 +83,32 @@ persistentPreFailureTitle=retryPage.title;postAttempts.length=0;
 await assert.rejects(publishIncremental({api,publication:G,checkpoint,log:()=>{},recovery:{...recovery,maxAttempts:2}}),e=>e.code==='http-567'&&!e.uncertain&&retryableReadError(e));
 assert.equal(postAttempts.filter(t=>t===retryPage.title).length,2);assert(!remote.has(retryPage.title));
 persistentPreFailureTitle=null;
+// Ambiguous createonly timeout + read-replica lag returning missing + retry
+// hitting articleexists: must verify exact created revision via readback.
+const lagPage=route('Perks/LagCreate','replica lag create'),H=make('h','2'.repeat(40),[fixed,newData,added,extra,ackPage,lagPage]);
+const realReadPages=api.readPages,realEditPage=api.editPage;
+let lagPhase=0;
+api.editPage=async args=>{
+ if(args.title===lagPage.title){
+  lagPhase++;
+  if(lagPhase===1){const after=put(args.title,args.text,args.contentModel);Object.assign(after,{parentId:0,user:'3494356482787443',comment:args.summary});throw new BwikiApiError('transport-or-invalid-json',{uncertain:true});}
+  if(lagPhase===2)throw new BwikiApiError('articleexists');
+ }
+ return realEditPage(args);
+};
+api.readPages=async(titles,opts)=>{
+ if(titles.length===1&&titles[0]===lagPage.title&&lagPhase===1)return [{title:lagPage.title,exists:false,revId:null,text:null,contentModel:null}];
+ return realReadPages(titles,opts);
+};
+assert.equal((await publishIncremental({api,publication:H,checkpoint,log:()=>{},recovery})).status,'activated');
+assert.equal(lagPhase,2);
+api.readPages=realReadPages;api.editPage=realEditPage;
 // Concurrent third-party edit after unknown POST must fail rather than retry.
 const other=route('Perks/Other','new other'),E=make('e','e'.repeat(40),[fixed,newData,added,extra,ackPage,other]);
 thirdPartyTitle=other.title;postAttempts.length=0;
 await assert.rejects(publishIncremental({api,publication:E,checkpoint,log:()=>{},recovery}),e=>e.code==='editconflict');
 assert.equal(postAttempts.filter(t=>t===other.title).length,1);
-assert.equal((await loadActiveIndex(api)).pointer.version,'f');
+assert.equal((await loadActiveIndex(api)).pointer.version,'h');
 writes.length=0;const C=make('c','c'.repeat(40),[route('Weapons','changed route stub'),newData,added,extra,ackPage]);
 put(fixed.title,'Human edit',fixed.contentModel);
 await assert.rejects(publishIncremental({api,publication:C,checkpoint,log:()=>{},recovery}),/concurrently changed title/);assert.equal(writes.length,0);
