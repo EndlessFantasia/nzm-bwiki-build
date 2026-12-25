@@ -115,6 +115,14 @@ body:has(#mw-content-text .nzm-widget[data-nzm-root]) {
   background-image: none !important;
   padding-right: 0 !important;
 }
+/* Neutralize BWIKI bootstrap.min.css `a:focus` / form-control `:focus` inset focus ring on non-keyboard focus. */
+:is(.nzm-widget, [data-nzm-bwiki-shell]) :is(a, button, input, select, textarea, summary, [tabindex]):focus:not(:focus-visible) {
+  outline: none;
+  outline-offset: 0;
+}
+.nzm-widget a:focus-visible {
+  outline-offset: 0;
+}
 #mw-content-text .nzm-widget[data-nzm-root] .home-header h1 {
   margin: 0 !important;
 }
